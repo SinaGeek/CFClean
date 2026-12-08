@@ -2,7 +2,6 @@ selected-ips.*
 *.ini
 *.csv
 *.cnf
-test.py
 
 # Android / Gradle build outputs
 android_app/.gradle/
