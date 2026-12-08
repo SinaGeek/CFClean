@@ -75,7 +75,7 @@ fun AppDrawerContent(
                 .padding(vertical = 16.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Text("Clean CF", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("CFClean", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
                     "Version ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
@@ -368,10 +368,10 @@ private fun AddGroupDialog(
 fun AboutDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("About Clean CF") },
+        title = { Text("About CFClean") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Clean CF ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold)
+                Text("CFClean ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold)
                 Text(
                     "Scans Cloudflare ranges, ranks clean IPs, and connects through a " +
                         "built-in VLESS / Shadowsocks / HTTP / SOCKS proxy.",

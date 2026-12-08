@@ -145,7 +145,7 @@ fun ProxyDeploymentDialog(
                                             Toast.makeText(context, "Please grant VPN permission", Toast.LENGTH_LONG).show()
                                         } else {
                                             context.startService(intent)
-                                            Toast.makeText(context, "Native Clean CF VPN Started!", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Native CFClean VPN Started!", Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),

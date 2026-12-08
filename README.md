@@ -1,9 +1,9 @@
-# Clean CF
+# CFClean
 
 A native Android app for finding **clean Cloudflare IPs** and connecting through a
 **built-in proxy/VPN** — no Python, no external VPN client, no bundled `libv2ray`.
 
-Clean CF scans Cloudflare IPv4/IPv6 ranges, measures ping, jitter, latency, upload and
+CFClean scans Cloudflare IPv4/IPv6 ranges, measures ping, jitter, latency, upload and
 download, enriches passing IPs with GeoIP data, ranks and saves the best results, and
 reports them to a Cloudflare Worker / D1 backend. It also ships a NekoBox/v2rayNG-style
 proxy list that can fetch subscriptions and tunnel traffic through VLESS, Shadowsocks,
@@ -69,7 +69,7 @@ HTTP(S) or SOCKS5 using a lightweight native `VpnService`.
 ## Getting the APK
 
 Releases are published by GitHub Actions on every push to `main`.
-Download the latest `Clean-CF-Scanner.apk` from the **Releases** page.
+Download the latest `CFClean.apk` from the **Releases** page.
 
 The release build uses R8 (`isMinifyEnabled` + `isShrinkResources`) and currently
 produces an APK around **3.5 MB**.

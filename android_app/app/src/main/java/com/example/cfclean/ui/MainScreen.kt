@@ -164,7 +164,7 @@ fun MainScreen(
                         Icon(Icons.Default.Menu, contentDescription = "Open menu")
                     }
                 },
-                title = { Text("Clean CF") },
+                title = { Text("CFClean") },
                 actions = {
                     if (selectedTab == 0) {
                         IconButton(

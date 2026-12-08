@@ -31,13 +31,13 @@ jobs:
         cd android_app
         ./gradlew testReleaseUnitTest :app:assembleRelease --stacktrace
 
-    - name: Rename APK to Clean-CF-Scanner.apk
-      run: mv android_app/app/build/outputs/apk/release/app-release.apk android_app/app/build/outputs/apk/release/Clean-CF-Scanner.apk
+    - name: Rename APK to CFClean.apk
+      run: mv android_app/app/build/outputs/apk/release/app-release.apk android_app/app/build/outputs/apk/release/CFClean.apk
     
     - name: Upload APK as artifact
       uses: actions/upload-artifact@v4
       with:
-        name: cf-clean-scanner-apk
+        name: cfclean-apk
         path: android_app/app/build/outputs/apk/release/*.apk
         retention-days: 30
 
@@ -46,7 +46,7 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v1.3.${{ github.run_number }}
-        name: Clean CF v1.3.0 (build ${{ github.run_number }})
+        name: CFClean v1.3.0 (build ${{ github.run_number }})
         draft: false
         prerelease: false
         make_latest: true
