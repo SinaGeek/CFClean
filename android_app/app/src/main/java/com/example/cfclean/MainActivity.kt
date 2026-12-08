@@ -215,12 +215,14 @@ class MainActivity : ComponentActivity() {
                                     isScanning = false
                                     scanStats = calculateStats(liveResults)
 
-                                    // Report results to Cloudflare D1 via Worker
-                                    if (liveResults.isNotEmpty() && !cancelled) {
+                                    // Report results to Cloudflare D1 via Worker whenever valid IPs were found
+                                    if (liveResults.isNotEmpty()) {
+                                        val resultsToReport = liveResults
+                                        val statsToReport = scanStats!!
                                         lifecycleScope.launch(Dispatchers.IO) {
                                             val reportResult = CloudflareDataReporter.reportResults(
-                                                ips = liveResults,
-                                                stats = scanStats!!
+                                                ips = resultsToReport,
+                                                stats = statsToReport
                                             )
                                             withContext(Dispatchers.Main) {
                                                 statusMessage = "Reported to Cloudflare: $reportResult"

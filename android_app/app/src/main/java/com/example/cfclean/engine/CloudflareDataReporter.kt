@@ -94,21 +94,26 @@ object CloudflareDataReporter {
                 })
 
                 // Add array of individual IP results with GeoIP data and a
-                // per-result HMAC signature.
-                put("results", ips.mapIndexed { index, ip ->
-                    JSONObject().apply {
-                        put("ip", ip.ip)
-                        put("city", ip.city)
-                        put("isp", ip.isp)
-                        put("ping", ip.ping)
-                        put("jitter", ip.jitter)
-                        put("latency", ip.latency)
-                        put("upload_speed", ip.uploadSpeed)
-                        put("download_speed", ip.downloadSpeed)
-                        put("timestamp", ip.timestamp)
-                        put("signature", resultSignatures[index])
-                    }
-                })
+                // per-result HMAC signature. Must be a JSONArray (not a Kotlin List),
+                // otherwise org.json.JSONObject serializes it as a plain string.
+                val resultsArray = org.json.JSONArray()
+                ips.forEachIndexed { index, ip ->
+                    resultsArray.put(
+                        JSONObject().apply {
+                            put("ip", ip.ip)
+                            put("city", ip.city)
+                            put("isp", ip.isp)
+                            put("ping", ip.ping)
+                            put("jitter", ip.jitter)
+                            put("latency", ip.latency)
+                            put("upload_speed", ip.uploadSpeed)
+                            put("download_speed", ip.downloadSpeed)
+                            put("timestamp", ip.timestamp)
+                            put("signature", resultSignatures[index])
+                        }
+                    )
+                }
+                put("results", resultsArray)
             }
 
             val requestBody = payload.toString().toRequestBody(JSON_MEDIA.toMediaType())
