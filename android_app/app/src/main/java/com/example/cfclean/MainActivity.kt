@@ -11,8 +11,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
+import com.example.cfclean.data.AppSettings
 import com.example.cfclean.data.IPRepository
 import com.example.cfclean.data.IpRanking
 import com.example.cfclean.data.IpScanMode
@@ -41,6 +45,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppSettings.load(applicationContext)
         setContent {
             var isScanning by remember { mutableStateOf(false) }
             var progress by remember { mutableStateOf(ScanProgress()) }
@@ -127,7 +132,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
+            val useDark = when (AppSettings.themeMode) {
+                AppSettings.THEME_DARK -> true
+                AppSettings.THEME_LIGHT -> false
+                else -> isSystemInDarkTheme()
+            }
+            MaterialTheme(
+                colorScheme = if (useDark) darkColorScheme() else lightColorScheme()
+            ) {
                 MainScreen(
                     isScanning = isScanning,
                     progress = progress,

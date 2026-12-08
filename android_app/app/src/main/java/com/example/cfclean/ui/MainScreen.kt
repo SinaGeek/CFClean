@@ -1,5 +1,8 @@
 package com.example.cfclean.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,8 +12,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -18,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -31,6 +37,7 @@ import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
 import com.example.cfclean.engine.CloudflareDataReporter.calculateStats
 import java.text.DecimalFormat
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,6 +76,9 @@ fun MainScreen(
     onFastTest: () -> Unit,
     onUploadCloudflare: (email: String, apiKey: String, zoneId: String, subdomain: String, deleteExisting: Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { ProxyState.load(context) }
+
     var selectedTab by remember { mutableStateOf(0) }
 
     // Refresh the top cities / organizations whenever the GeoIP tab is opened.
@@ -100,6 +110,11 @@ fun MainScreen(
     var showAdvanced by remember { mutableStateOf(false) }
 
     var showCfDialog by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
@@ -109,11 +124,52 @@ fun MainScreen(
         }
     }
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            AppDrawerContent(
+                onClose = { drawerScope.launch { drawerState.close() } },
+                onOpenAbout = { showAbout = true },
+                onOpenHelp = { showHelp = true }
+            )
+        }
+    ) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Clean CF Scanner") },
+                navigationIcon = {
+                    IconButton(onClick = { drawerScope.launch { drawerState.open() } }) {
+                        Icon(Icons.Default.Menu, contentDescription = "Open menu")
+                    }
+                },
+                title = { Text("Clean CF") },
+                actions = {
+                    if (selectedTab == 0) {
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val text = clipboard.primaryClip
+                                    ?.getItemAt(0)
+                                    ?.coerceToText(context)
+                                    ?.toString()
+                                    .orEmpty()
+                                if (text.isBlank()) {
+                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val added = ProxyState.importText(context, text)
+                                    Toast.makeText(
+                                        context,
+                                        if (added > 0) "Added $added config(s) from clipboard" else "No supported config in clipboard",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add from clipboard")
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -258,12 +314,20 @@ fun MainScreen(
             }
         }
     }
+    }
 
     if (showProxyDialog) {
         ProxyDeploymentDialog(
             bestIp = serverResults.firstOrNull() ?: savedResults.firstOrNull(),
             onDismiss = { showProxyDialog = false }
         )
+    }
+
+    if (showAbout) {
+        AboutDialog(onDismiss = { showAbout = false })
+    }
+    if (showHelp) {
+        HelpDialog(onDismiss = { showHelp = false })
     }
 
     if (showCfDialog) {

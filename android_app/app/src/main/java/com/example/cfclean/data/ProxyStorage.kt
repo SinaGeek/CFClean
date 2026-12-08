@@ -7,7 +7,9 @@ import org.json.JSONObject
 object ProxyStorage {
     private const val PREFS_NAME = "clean_cf_proxy_prefs"
     private const val KEY_NODES = "proxy_nodes_json"
+    private const val KEY_GROUPS = "proxy_groups_json"
     private const val KEY_SELECTED_ID = "selected_node_id"
+    private const val KEY_ACTIVE_GROUP = "active_group_id"
     private const val KEY_SUB_URL = "subscription_url"
 
     fun saveNodes(context: Context, nodes: List<ProxyNode>) {
@@ -23,7 +25,10 @@ object ProxyStorage {
                 put("uuidOrPassword", n.uuidOrPassword)
                 put("sni", n.sni)
                 put("path", n.path)
+                put("groupId", n.groupId)
                 if (n.pingMs != null) put("pingMs", n.pingMs)
+                if (n.urlMs != null) put("urlMs", n.urlMs)
+                if (n.speedMbps != null) put("speedMbps", n.speedMbps)
             })
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -56,7 +61,47 @@ object ProxyStorage {
                             uuidOrPassword = o.optString("uuidOrPassword", ""),
                             sni = o.optString("sni", ""),
                             path = o.optString("path", "/"),
-                            pingMs = if (o.has("pingMs")) o.optLong("pingMs") else null
+                            groupId = o.optString("groupId", ""),
+                            pingMs = if (o.has("pingMs") && !o.isNull("pingMs")) o.optLong("pingMs") else null,
+                            urlMs = if (o.has("urlMs") && !o.isNull("urlMs")) o.optLong("urlMs") else null,
+                            speedMbps = if (o.has("speedMbps") && !o.isNull("speedMbps")) o.optDouble("speedMbps") else null
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveGroups(context: Context, groups: List<ProxyGroup>) {
+        val arr = JSONArray()
+        groups.forEach { g ->
+            arr.put(JSONObject().apply {
+                put("id", g.id)
+                put("name", g.name)
+                put("url", g.url)
+            })
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_GROUPS, arr.toString())
+            .apply()
+    }
+
+    fun loadGroups(context: Context): List<ProxyGroup> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_GROUPS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        ProxyGroup(
+                            id = o.optString("id"),
+                            name = o.optString("name"),
+                            url = o.optString("url")
                         )
                     )
                 }
@@ -76,6 +121,18 @@ object ProxyStorage {
     fun loadSelectedId(context: Context): String? {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_SELECTED_ID, null)
+    }
+
+    fun saveActiveGroup(context: Context, id: String?) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACTIVE_GROUP, id)
+            .apply()
+    }
+
+    fun loadActiveGroup(context: Context): String? {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ACTIVE_GROUP, null)
     }
 
     fun saveSubscriptionUrl(context: Context, url: String) {

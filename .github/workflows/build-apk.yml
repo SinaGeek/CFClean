@@ -48,7 +48,7 @@ jobs:
         tag_name: v1.0.${{ github.run_number }}
         name: Clean CF v1.0.${{ github.run_number }}
         draft: false
-        prerelease: false
+        prerelease: true
         files: android_app/app/build/outputs/apk/release/*.apk
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
