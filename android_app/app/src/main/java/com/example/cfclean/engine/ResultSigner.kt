@@ -77,9 +77,10 @@ object ResultSigner {
     }
 
     private fun hmacHex(input: String): String {
+        val secret = BuildConfig.APP_SIGNING_SECRET.ifBlank { "CHANGE_ME_APP_SIGNING_SECRET" }
         val mac = Mac.getInstance(ALGORITHM)
         val key = SecretKeySpec(
-            BuildConfig.APP_SIGNING_SECRET.toByteArray(Charsets.UTF_8),
+            secret.toByteArray(Charsets.UTF_8),
             ALGORITHM
         )
         mac.init(key)

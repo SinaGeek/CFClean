@@ -4,10 +4,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -35,11 +38,11 @@ import com.example.cfclean.engine.ScanPhase
 import com.example.cfclean.engine.ScanProgress
 import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
 import com.example.cfclean.engine.CloudflareDataReporter.calculateStats
-import java.text.DecimalFormat
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen(
     isScanning: Boolean,
@@ -55,12 +58,14 @@ fun MainScreen(
     defaultOrganization: String,
     serverResults: List<IPResult>,
     serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    serverResultsError: String?,
     isLoadingServerResults: Boolean,
     searchMaxPing: String,
     searchMaxJitter: String,
     searchMaxLatency: String,
     searchMinUpload: String,
     searchMinDownload: String,
+    searchDefaultsVersion: Int,
     onUpdateSearchDefaults: (String, String, String, String, String, String) -> Unit,
     onRefreshSuggestions: () -> Unit,
     onRefreshServerResults: () -> Unit,
@@ -79,11 +84,16 @@ fun MainScreen(
     val context = LocalContext.current
     LaunchedEffect(Unit) { ProxyState.load(context) }
 
-    var selectedTab by remember { mutableStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+    val pagerScope = rememberCoroutineScope()
+    val selectedTab = pagerState.currentPage
 
-    // Refresh the top cities / organizations whenever the GeoIP tab is opened.
+    // Refresh server data and suggestions whenever the GeoIP tab becomes active.
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 3) onRefreshSuggestions()
+        if (selectedTab == 3) {
+            onRefreshSuggestions()
+            onRefreshServerResults()
+        }
     }
 
     var showProxyDialog by remember { mutableStateOf(false) }
@@ -102,6 +112,17 @@ fun MainScreen(
     var maxLatencyText by remember { mutableStateOf("500") }
     var minUploadText by remember { mutableStateOf("0.2") }
     var minDownloadText by remember { mutableStateOf("2.0") }
+
+    // Sync scan thresholds whenever average values are applied from Scan, Saved, or GeoIP tabs.
+    LaunchedEffect(searchDefaultsVersion) {
+        if (searchDefaultsVersion > 0) {
+            maxPingText = searchMaxPing
+            maxJitterText = searchMaxJitter
+            maxLatencyText = searchMaxLatency
+            minUploadText = searchMinUpload
+            minDownloadText = searchMinDownload
+        }
+    }
     var testSizeKbText by remember { mutableStateOf("1024") }
     var portText by remember { mutableStateOf("443") }
     var concurrency by remember { mutableStateOf(24f) }
@@ -185,132 +206,140 @@ fun MainScreen(
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = { pagerScope.launch { pagerState.animateScrollToPage(0) } },
                     text = { Text("Proxy", maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } },
                     text = { Text("Scan (${liveResults.size})", maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    onClick = { pagerScope.launch { pagerState.animateScrollToPage(2) } },
                     text = { Text("Saved (${savedResults.size})", maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    onClick = { pagerScope.launch { pagerState.animateScrollToPage(3) } },
                     text = { Text("GeoIP", maxLines = 1) }
                 )
             }
 
-            if (selectedTab == 0) {
-                ProxyListTab()
-            } else if (selectedTab == 1) {
-                ScannerTab(
-                    isScanning = isScanning,
-                    progress = progress,
-                    scanStats = scanStats,
-                    liveResults = liveResults,
-                    ipMode = ipMode,
-                    onIpModeChange = { ipMode = it },
-                    scanStrategy = scanStrategy,
-                    onScanStrategyChange = { scanStrategy = it },
-                    enablePing = enablePing,
-                    onEnablePingChange = { enablePing = it },
-                    enableJitter = enableJitter,
-                    onEnableJitterChange = { enableJitter = it },
-                    enableUpload = enableUpload,
-                    onEnableUploadChange = { enableUpload = it },
-                    enableDownload = enableDownload,
-                    onEnableDownloadChange = { enableDownload = it },
-                    maxIpText = maxIpText,
-                    onMaxIpChange = { maxIpText = it },
-                    maxPingText = maxPingText,
-                    onMaxPingChange = { maxPingText = it },
-                    maxJitterText = maxJitterText,
-                    onMaxJitterChange = { maxJitterText = it },
-                    maxLatencyText = maxLatencyText,
-                    onMaxLatencyChange = { maxLatencyText = it },
-                    minUploadText = minUploadText,
-                    onMinUploadChange = { minUploadText = it },
-                    minDownloadText = minDownloadText,
-                    onMinDownloadChange = { minDownloadText = it },
-                    testSizeKbText = testSizeKbText,
-                    onTestSizeKbChange = { testSizeKbText = it },
-                    portText = portText,
-                    onPortChange = { portText = it },
-                    concurrency = concurrency,
-                    onConcurrencyChange = { concurrency = it },
-                    ipInclude = ipInclude,
-                    onIpIncludeChange = { ipInclude = it },
-                    ipExclude = ipExclude,
-                    onIpExcludeChange = { ipExclude = it },
-                    showAdvanced = showAdvanced,
-                    onToggleAdvanced = { showAdvanced = !showAdvanced },
-                    onStartScan = {
-                        val config = ScanConfig(
-                            maxIp = (maxIpText.toIntOrNull() ?: 20).coerceIn(1, 500),
-                            concurrency = concurrency.roundToInt().coerceIn(1, 128),
-                            port = (portText.toIntOrNull() ?: 443).coerceIn(1, 65535),
-                            maxPing = (maxPingText.toLongOrNull() ?: 200L).coerceAtLeast(50L),
-                            maxJitter = (maxJitterText.toLongOrNull() ?: 100L).coerceAtLeast(10L),
-                            maxLatency = (maxLatencyText.toLongOrNull() ?: 500L).coerceAtLeast(100L),
-                            minUploadSpeed = (minUploadText.toDoubleOrNull() ?: 0.2).coerceAtLeast(0.0),
-                            minDownloadSpeed = (minDownloadText.toDoubleOrNull() ?: 2.0).coerceAtLeast(0.0),
-                            testSizeKb = (testSizeKbText.toIntOrNull() ?: 1024).coerceIn(64, 20480),
-                            enablePing = enablePing,
-                            enableJitter = enableJitter,
-                            enableUpload = enableUpload,
-                            enableDownload = enableDownload,
-                            ipMode = ipMode,
-                            scanStrategy = scanStrategy,
-                            ipInclude = ipInclude,
-                            ipExclude = ipExclude
-                        )
-                        onStartScan(config)
-                    },
-                    onStopScan = onStopScan,
-                    onCopyIp = onCopyIp
-                )
-            } else if (selectedTab == 2) {
-                SavedIpsTab(
-                    savedResults = savedResults,
-                    isFastTesting = isFastTesting,
-                    onFastTest = onFastTest,
-                    onApplyAverages = { ping, jitter, latency, upload, download ->
-                        onUpdateSearchDefaults(ping, jitter, latency, upload, download, "saved")
-                    },
-                    onCopyIp = onCopyIp,
-                    onCopyAll = onCopyAllSaved,
-                    onExportTxt = onExportTxt,
-                    onExportCsv = onExportCsv,
-                    onShare = onShareSaved,
-                    onOpenCfDialog = { showCfDialog = true },
-                    onClear = onClearSaved
-                )
-            } else {
-                GeoIPDetectionTab(
-                    serverResults = serverResults,
-                    serverAverages = serverAverages,
-                    isLoadingServerResults = isLoadingServerResults,
-                    suggestedCities = suggestedCities,
-                    suggestedOrganizations = suggestedOrganizations,
-                    defaultCity = defaultCity,
-                    defaultOrganization = defaultOrganization,
-                    searchMaxPing = searchMaxPing,
-                    searchMaxJitter = searchMaxJitter,
-                    searchMaxLatency = searchMaxLatency,
-                    searchMinUpload = searchMinUpload,
-                    searchMinDownload = searchMinDownload,
-                    onRefreshServerResults = onRefreshServerResults,
-                    onApplyServerAverages = { ping, jitter, latency, upload, download ->
-                        onUpdateSearchDefaults(ping, jitter, latency, upload, download, "server")
-                    },
-                    onCopyIp = onCopyIp,
-                    onOpenProxyDialog = { showProxyDialog = true }
-                )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                when (page) {
+                    0 -> ProxyListTab()
+                    1 -> ScannerTab(
+                        isScanning = isScanning,
+                        progress = progress,
+                        scanStats = scanStats,
+                        liveResults = liveResults,
+                        ipMode = ipMode,
+                        onIpModeChange = { ipMode = it },
+                        scanStrategy = scanStrategy,
+                        onScanStrategyChange = { scanStrategy = it },
+                        enablePing = enablePing,
+                        onEnablePingChange = { enablePing = it },
+                        enableJitter = enableJitter,
+                        onEnableJitterChange = { enableJitter = it },
+                        enableUpload = enableUpload,
+                        onEnableUploadChange = { enableUpload = it },
+                        enableDownload = enableDownload,
+                        onEnableDownloadChange = { enableDownload = it },
+                        maxIpText = maxIpText,
+                        onMaxIpChange = { maxIpText = it },
+                        maxPingText = maxPingText,
+                        onMaxPingChange = { maxPingText = it },
+                        maxJitterText = maxJitterText,
+                        onMaxJitterChange = { maxJitterText = it },
+                        maxLatencyText = maxLatencyText,
+                        onMaxLatencyChange = { maxLatencyText = it },
+                        minUploadText = minUploadText,
+                        onMinUploadChange = { minUploadText = it },
+                        minDownloadText = minDownloadText,
+                        onMinDownloadChange = { minDownloadText = it },
+                        testSizeKbText = testSizeKbText,
+                        onTestSizeKbChange = { testSizeKbText = it },
+                        portText = portText,
+                        onPortChange = { portText = it },
+                        concurrency = concurrency,
+                        onConcurrencyChange = { concurrency = it },
+                        ipInclude = ipInclude,
+                        onIpIncludeChange = { ipInclude = it },
+                        ipExclude = ipExclude,
+                        onIpExcludeChange = { ipExclude = it },
+                        showAdvanced = showAdvanced,
+                        onToggleAdvanced = { showAdvanced = !showAdvanced },
+                        onApplyAverages = { ping, jitter, latency, upload, download ->
+                            onUpdateSearchDefaults(ping, jitter, latency, upload, download, "scan")
+                        },
+                        onStartScan = {
+                            val config = ScanConfig(
+                                maxIp = (maxIpText.toIntOrNull() ?: 20).coerceIn(1, 500),
+                                concurrency = concurrency.roundToInt().coerceIn(1, 128),
+                                port = (portText.toIntOrNull() ?: 443).coerceIn(1, 65535),
+                                maxPing = (maxPingText.toLongOrNull() ?: 200L).coerceAtLeast(50L),
+                                maxJitter = (maxJitterText.toLongOrNull() ?: 100L).coerceAtLeast(10L),
+                                maxLatency = (maxLatencyText.toLongOrNull() ?: 500L).coerceAtLeast(100L),
+                                minUploadSpeed = (minUploadText.toDoubleOrNull() ?: 0.2).coerceAtLeast(0.0),
+                                minDownloadSpeed = (minDownloadText.toDoubleOrNull() ?: 2.0).coerceAtLeast(0.0),
+                                testSizeKb = (testSizeKbText.toIntOrNull() ?: 1024).coerceIn(64, 20480),
+                                enablePing = enablePing,
+                                enableJitter = enableJitter,
+                                enableUpload = enableUpload,
+                                enableDownload = enableDownload,
+                                ipMode = ipMode,
+                                scanStrategy = scanStrategy,
+                                ipInclude = ipInclude,
+                                ipExclude = ipExclude
+                            )
+                            onStartScan(config)
+                        },
+                        onStopScan = onStopScan,
+                        onCopyIp = onCopyIp
+                    )
+                    2 -> SavedIpsTab(
+                        savedResults = savedResults,
+                        isFastTesting = isFastTesting,
+                        onFastTest = onFastTest,
+                        onApplyAverages = { ping, jitter, latency, upload, download ->
+                            onUpdateSearchDefaults(ping, jitter, latency, upload, download, "saved")
+                        },
+                        onCopyIp = onCopyIp,
+                        onCopyAll = onCopyAllSaved,
+                        onExportTxt = onExportTxt,
+                        onExportCsv = onExportCsv,
+                        onShare = onShareSaved,
+                        onOpenCfDialog = { showCfDialog = true },
+                        onClear = onClearSaved
+                    )
+                    else -> GeoIPDetectionTab(
+                        serverResults = serverResults,
+                        serverAverages = serverAverages,
+                        serverResultsError = serverResultsError,
+                        isLoadingServerResults = isLoadingServerResults,
+                        suggestedCities = suggestedCities,
+                        suggestedOrganizations = suggestedOrganizations,
+                        defaultCity = defaultCity,
+                        defaultOrganization = defaultOrganization,
+                        searchMaxPing = searchMaxPing,
+                        searchMaxJitter = searchMaxJitter,
+                        searchMaxLatency = searchMaxLatency,
+                        searchMinUpload = searchMinUpload,
+                        searchMinDownload = searchMinDownload,
+                        onRefreshServerResults = onRefreshServerResults,
+                        onApplyServerAverages = { ping, jitter, latency, upload, download ->
+                            onUpdateSearchDefaults(ping, jitter, latency, upload, download, "server")
+                        },
+                        onCopyIp = onCopyIp,
+                        onOpenProxyDialog = { showProxyDialog = true }
+                    )
+                }
             }
         }
     }
@@ -385,6 +414,7 @@ private fun ScannerTab(
     onIpExcludeChange: (String) -> Unit,
     showAdvanced: Boolean,
     onToggleAdvanced: () -> Unit,
+    onApplyAverages: (String, String, String, String, String) -> Unit,
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onCopyIp: (String) -> Unit
@@ -440,67 +470,6 @@ private fun ScannerTab(
                         }
                     }
 
-                    Divider()
-
-                    Text(
-                        "Scan Pipeline Steps (Choose Features)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    FeatureToggleRow(
-                        title = "1. Ping (Concurrent)",
-                        subtitle = "TCP handshake RTT on port ${portText.ifBlank { "443" }}",
-                        checked = enablePing,
-                        enabled = !isScanning,
-                        onCheckedChange = onEnablePingChange
-                    )
-                    FeatureToggleRow(
-                        title = "2. Jitter & Latency (Concurrent)",
-                        subtitle = "4x HTTPS probes to speed.cloudflare.com",
-                        checked = enableJitter,
-                        enabled = !isScanning,
-                        onCheckedChange = onEnableJitterChange
-                    )
-                    FeatureToggleRow(
-                        title = "3. Upload Speed (Sequential)",
-                        subtitle = "Single-connection upload test (no concurrency)",
-                        checked = enableUpload,
-                        enabled = !isScanning,
-                        onCheckedChange = onEnableUploadChange
-                    )
-                    FeatureToggleRow(
-                        title = "4. Download Speed (Sequential)",
-                        subtitle = "Single-connection download test (no concurrency)",
-                        checked = enableDownload,
-                        enabled = !isScanning,
-                        onCheckedChange = onEnableDownloadChange
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = maxIpText,
-                            onValueChange = onMaxIpChange,
-                            label = { Text("Valid IPs Target") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            enabled = !isScanning
-                        )
-                        OutlinedTextField(
-                            value = maxPingText,
-                            onValueChange = onMaxPingChange,
-                            label = { Text("Max Ping (ms)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            enabled = !isScanning && enablePing
-                        )
-                    }
-
                     TextButton(
                         onClick = onToggleAdvanced,
                         modifier = Modifier.align(Alignment.End)
@@ -512,6 +481,67 @@ private fun ScannerTab(
 
                     AnimatedVisibility(visible = showAdvanced) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Divider()
+
+                            Text(
+                                "Scan Pipeline Steps (Choose Features)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            FeatureToggleRow(
+                                title = "1. Ping (Concurrent)",
+                                subtitle = "TCP handshake RTT on port ${portText.ifBlank { "443" }}",
+                                checked = enablePing,
+                                enabled = !isScanning,
+                                onCheckedChange = onEnablePingChange
+                            )
+                            FeatureToggleRow(
+                                title = "2. Jitter & Latency (Concurrent)",
+                                subtitle = "4x HTTPS probes to speed.cloudflare.com",
+                                checked = enableJitter,
+                                enabled = !isScanning,
+                                onCheckedChange = onEnableJitterChange
+                            )
+                            FeatureToggleRow(
+                                title = "3. Upload Speed (Sequential)",
+                                subtitle = "Single-connection upload test (no concurrency)",
+                                checked = enableUpload,
+                                enabled = !isScanning,
+                                onCheckedChange = onEnableUploadChange
+                            )
+                            FeatureToggleRow(
+                                title = "4. Download Speed (Sequential)",
+                                subtitle = "Single-connection download test (no concurrency)",
+                                checked = enableDownload,
+                                enabled = !isScanning,
+                                onCheckedChange = onEnableDownloadChange
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = maxIpText,
+                                    onValueChange = onMaxIpChange,
+                                    label = { Text("Valid IPs Target") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning
+                                )
+                                OutlinedTextField(
+                                    value = maxPingText,
+                                    onValueChange = onMaxPingChange,
+                                    label = { Text("Max Ping (ms)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning && enablePing
+                                )
+                            }
+
                             Text(
                                 "Ping/Jitter Concurrency: ${concurrency.roundToInt()} workers",
                                 style = MaterialTheme.typography.bodySmall
@@ -677,23 +707,50 @@ private fun ScannerTab(
         // Statistics Report
         if (scanStats != null && liveResults.isNotEmpty()) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val jitters = liveResults.map { it.jitter.toDouble() }.filter { it > 0 }
+                            val latencies = liveResults.map { it.latency.toDouble() }.filter { it > 0 }
+                            val avgJitter = if (jitters.isNotEmpty()) jitters.average().toLong() else 100L
+                            val avgLatency = if (latencies.isNotEmpty()) latencies.average().toLong() else 500L
+                            onApplyAverages(
+                                scanStats.avgPing.toInt().coerceAtLeast(1).toString(),
+                                avgJitter.coerceAtLeast(1L).toString(),
+                                avgLatency.coerceAtLeast(1L).toString(),
+                                String.format(Locale.US, "%.2f", scanStats.avgUpload),
+                                String.format(Locale.US, "%.2f", scanStats.avgDownload)
+                            )
+                        }
+                ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Scan Statistics Report", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Scan Statistics Report", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Tap to apply avg",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatBox(title = "Avg Ping", value = "${scanStats.avgPing.toInt()} ms")
                             StatBox(title = "Max Ping", value = "${scanStats.maxPing} ms")
                             StatBox(title = "Min Ping", value = "${scanStats.minPing} ms")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(scanStats.avgUpload)} Mbps")
-                            StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(scanStats.maxUpload)} Mbps")
-                            StatBox(title = "Min Upload", value = "${DecimalFormat("0.00").format(scanStats.minUpload)} Mbps")
+                            StatBox(title = "Avg Upload", value = "${String.format(Locale.US, "%.2f", scanStats.avgUpload)} Mbps")
+                            StatBox(title = "Max Upload", value = "${String.format(Locale.US, "%.2f", scanStats.maxUpload)} Mbps")
+                            StatBox(title = "Min Upload", value = "${String.format(Locale.US, "%.2f", scanStats.minUpload)} Mbps")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(scanStats.avgDownload)} Mbps")
-                            StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(scanStats.maxDownload)} Mbps")
-                            StatBox(title = "Min Download", value = "${DecimalFormat("0.00").format(scanStats.minDownload)} Mbps")
+                            StatBox(title = "Avg Download", value = "${String.format(Locale.US, "%.2f", scanStats.avgDownload)} Mbps")
+                            StatBox(title = "Max Download", value = "${String.format(Locale.US, "%.2f", scanStats.maxDownload)} Mbps")
+                            StatBox(title = "Min Download", value = "${String.format(Locale.US, "%.2f", scanStats.minDownload)} Mbps")
                         }
                     }
                 }
@@ -772,8 +829,8 @@ private fun SavedIpsTab(
                             savedStats.avgPing.toInt().coerceAtLeast(1).toString(),
                             avgJitter.coerceAtLeast(1L).toString(),
                             avgLatency.coerceAtLeast(1L).toString(),
-                            DecimalFormat("0.00").format(savedStats.avgUpload),
-                            DecimalFormat("0.00").format(savedStats.avgDownload)
+                            String.format(Locale.US, "%.2f", savedStats.avgUpload),
+                            String.format(Locale.US, "%.2f", savedStats.avgDownload)
                         )
                     }
             ) {
@@ -785,7 +842,7 @@ private fun SavedIpsTab(
                     ) {
                         Text("All-Time Statistics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Tap to use avg as search defaults",
+                            "Tap to apply avg to scan & search",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -793,10 +850,10 @@ private fun SavedIpsTab(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatBox(title = "Avg Ping", value = "${savedStats.avgPing.toInt()} ms")
                         StatBox(title = "Max Ping", value = "${savedStats.maxPing} ms")
-                        StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(savedStats.avgUpload)} Mbps")
-                        StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(savedStats.maxUpload)} Mbps")
-                        StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(savedStats.avgDownload)} Mbps")
-                        StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(savedStats.maxDownload)} Mbps")
+                        StatBox(title = "Avg Upload", value = "${String.format(Locale.US, "%.2f", savedStats.avgUpload)} Mbps")
+                        StatBox(title = "Max Upload", value = "${String.format(Locale.US, "%.2f", savedStats.maxUpload)} Mbps")
+                        StatBox(title = "Avg Download", value = "${String.format(Locale.US, "%.2f", savedStats.avgDownload)} Mbps")
+                        StatBox(title = "Max Download", value = "${String.format(Locale.US, "%.2f", savedStats.maxDownload)} Mbps")
                     }
                 }
             }
@@ -895,11 +952,12 @@ private fun SavedIpsTab(
     }
 }
 
-// NEW: Third Tab - GeoIP Best Results Analysis
+// NEW: Fourth Tab - GeoIP Best Results Analysis
 @Composable
 private fun GeoIPDetectionTab(
     serverResults: List<IPResult>,
     serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    serverResultsError: String?,
     isLoadingServerResults: Boolean,
     suggestedCities: List<String>,
     suggestedOrganizations: List<String>,
@@ -915,15 +973,11 @@ private fun GeoIPDetectionTab(
     onCopyIp: (String) -> Unit,
     onOpenProxyDialog: () -> Unit
 ) {
-    // Always fetch fresh results from the server when opening this tab.
-    LaunchedEffect(Unit) {
-        onRefreshServerResults()
-    }
-
-    // Filter state. Text thresholds default to searchMaxPing/etc., which can be
-    // updated from Saved IPs averages or Server averages.
-    var selectedRegion by remember(defaultCity) { mutableStateOf(defaultCity) }
-    var selectedOrganization by remember(defaultOrganization) { mutableStateOf(defaultOrganization) }
+    // Region / Organization default to "" ("Any") because Cloudflare IPs carry
+    // Cloudflare's PoP city & ISP rather than the user's home ISP; both remain
+    // available in the dropdown suggestions.
+    var selectedRegion by remember { mutableStateOf("") }
+    var selectedOrganization by remember { mutableStateOf("") }
     var maxPingFilterText by remember(searchMaxPing) { mutableStateOf(searchMaxPing) }
     var maxJitterFilterText by remember(searchMaxJitter) { mutableStateOf(searchMaxJitter) }
     var maxLatencyFilterText by remember(searchMaxLatency) { mutableStateOf(searchMaxLatency) }
@@ -959,8 +1013,8 @@ private fun GeoIPDetectionTab(
     val uploadLimit = minUploadFilterText.toDoubleOrNull()
     val downloadLimit = minDownloadFilterText.toDoubleOrNull()
     val filteredResults = serverResults.filter { ip ->
-        val regionMatch = selectedRegion.isEmpty() || ip.city == selectedRegion
-        val orgMatch = selectedOrganization.isEmpty() || ip.isp == selectedOrganization
+        val regionMatch = selectedRegion.isEmpty() || ip.city.equals(selectedRegion, ignoreCase = true)
+        val orgMatch = selectedOrganization.isEmpty() || ip.isp.equals(selectedOrganization, ignoreCase = true)
         val pingMatch = pingLimit == null || ip.ping <= 0 || ip.ping <= pingLimit
         val jitterMatch = jitterLimit == null || ip.jitter <= 0 || ip.jitter <= jitterLimit
         val latencyMatch = latencyLimit == null || ip.latency <= 0 || ip.latency <= latencyLimit
@@ -971,127 +1025,131 @@ private fun GeoIPDetectionTab(
         if (sortByPing) it.ping.toDouble() else -it.downloadSpeed
     }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("GeoIP Best Results Analysis", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        
-        Text(
-            text = "Filter by region, organization, and performance thresholds to find the best IPs for your location.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        item {
+            Text("GeoIP Best Results Analysis", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
 
-        // Filter controls: dropdown suggestions plus performance thresholds
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SuggestionDropdown(
-                        label = "Region / City",
-                        value = selectedRegion,
-                        options = regionOptions,
-                        modifier = Modifier.weight(1f),
-                        onValueChange = { selectedRegion = it }
-                    )
-                    SuggestionDropdown(
-                        label = "Organization / ISP",
-                        value = selectedOrganization,
-                        options = organizationOptions,
-                        modifier = Modifier.weight(1f),
-                        onValueChange = { selectedOrganization = it }
-                    )
-                }
+        item {
+            Text(
+                text = "Filter by region, organization, and performance thresholds to find the best IPs from server reports.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = maxPingFilterText,
-                        onValueChange = { maxPingFilterText = it },
-                        label = { Text("Max Ping") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = maxJitterFilterText,
-                        onValueChange = { maxJitterFilterText = it },
-                        label = { Text("Max Jitter") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = maxLatencyFilterText,
-                        onValueChange = { maxLatencyFilterText = it },
-                        label = { Text("Max Latency") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = minUploadFilterText,
-                        onValueChange = { minUploadFilterText = it },
-                        label = { Text("Min Upload") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = minDownloadFilterText,
-                        onValueChange = { minDownloadFilterText = it },
-                        label = { Text("Min Download") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        RadioButton(
-                            selected = sortByPing,
-                            onClick = { sortByPing = true }
+                        SuggestionDropdown(
+                            label = "Region / City",
+                            value = selectedRegion.ifBlank { "Any" },
+                            options = regionOptions,
+                            modifier = Modifier.weight(1f),
+                            onValueChange = { selectedRegion = it }
                         )
-                        Text("Sort by Ping (Lowest First)")
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        RadioButton(
-                            selected = !sortByPing,
-                            onClick = { sortByPing = false }
+                        SuggestionDropdown(
+                            label = "Organization / ISP",
+                            value = selectedOrganization.ifBlank { "Any" },
+                            options = organizationOptions,
+                            modifier = Modifier.weight(1f),
+                            onValueChange = { selectedOrganization = it }
                         )
-                        Text("Sort by Download Speed (Highest First)")
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = maxPingFilterText,
+                            onValueChange = { maxPingFilterText = it },
+                            label = { Text("Max Ping") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = maxJitterFilterText,
+                            onValueChange = { maxJitterFilterText = it },
+                            label = { Text("Max Jitter") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = maxLatencyFilterText,
+                            onValueChange = { maxLatencyFilterText = it },
+                            label = { Text("Max Latency") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = minUploadFilterText,
+                            onValueChange = { minUploadFilterText = it },
+                            label = { Text("Min Upload") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = minDownloadFilterText,
+                            onValueChange = { minDownloadFilterText = it },
+                            label = { Text("Min Download") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { sortByPing = true },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = sortByPing,
+                                onClick = { sortByPing = true }
+                            )
+                            Text("Sort by Ping", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { sortByPing = false },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = !sortByPing,
+                                onClick = { sortByPing = false }
+                            )
+                            Text("Sort by Download", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
                     Button(
                         onClick = onOpenProxyDialog,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -1099,74 +1157,100 @@ private fun GeoIPDetectionTab(
                     ) {
                         Text("⚡ Deploy BPB Proxy & Create VLESS Config")
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onRefreshServerResults,
-                        enabled = !isLoadingServerResults
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(if (isLoadingServerResults) "Fetching..." else "Refresh Server")
-                    }
-                    if (serverAverages != null && serverAverages.avgPing > 0) {
                         TextButton(
-                            onClick = {
-                                onApplyServerAverages(
-                                    serverAverages.avgPing.coerceAtLeast(1L).toString(),
-                                    serverAverages.avgJitter.coerceAtLeast(1L).toString(),
-                                    serverAverages.avgLatency.coerceAtLeast(1L).toString(),
-                                    DecimalFormat("0.00").format(serverAverages.avgUpload),
-                                    DecimalFormat("0.00").format(serverAverages.avgDownload)
-                                )
-                            }
+                            onClick = onRefreshServerResults,
+                            enabled = !isLoadingServerResults
                         ) {
-                            Text("Load Server Avg")
+                            Text(if (isLoadingServerResults) "Fetching..." else "Refresh Server")
                         }
-                    }
-                    TextButton(onClick = {
-                        selectedRegion = defaultCity
-                        selectedOrganization = defaultOrganization
-                        maxPingFilterText = searchMaxPing
-                        maxJitterFilterText = searchMaxJitter
-                        maxLatencyFilterText = searchMaxLatency
-                        minUploadFilterText = searchMinUpload
-                        minDownloadFilterText = searchMinDownload
-                    }) {
-                        Text("Reset Filters")
+                        if (serverAverages != null && serverAverages.avgPing > 0) {
+                            TextButton(
+                                onClick = {
+                                    onApplyServerAverages(
+                                        serverAverages.avgPing.coerceAtLeast(1L).toString(),
+                                        serverAverages.avgJitter.coerceAtLeast(1L).toString(),
+                                        serverAverages.avgLatency.coerceAtLeast(1L).toString(),
+                                        String.format(Locale.US, "%.2f", serverAverages.avgUpload),
+                                        String.format(Locale.US, "%.2f", serverAverages.avgDownload)
+                                    )
+                                }
+                            ) {
+                                Text("Load Server Avg")
+                            }
+                        }
+                        TextButton(onClick = {
+                            selectedRegion = ""
+                            selectedOrganization = ""
+                            maxPingFilterText = searchMaxPing
+                            maxJitterFilterText = searchMaxJitter
+                            maxLatencyFilterText = searchMaxLatency
+                            minUploadFilterText = searchMinUpload
+                            minDownloadFilterText = searchMinDownload
+                        }) {
+                            Text("Reset Filters")
+                        }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Results summary
-        Text(
-            text = "Found ${filteredResults.size} best IP(s) matching your criteria",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
-
-        if (filteredResults.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (serverResultsError != null) {
+            item {
                 Text(
-                    "No IPs match your filter criteria. Try adjusting the filters.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Server fetch warning: $serverResultsError",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
                 )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filteredResults, key = { it.ip }) { res ->
-                    GeoIPResultCard(res = res, onCopy = { onCopyIp(res.ip) })
+                if (isLoadingServerResults) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
+                Text(
+                    text = "Showing ${filteredResults.size} of ${serverResults.size} server IP(s)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        if (filteredResults.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val emptyMsg = when {
+                        isLoadingServerResults -> "Loading results from Cloudflare server..."
+                        serverResults.isEmpty() -> "No server results yet. Complete a scan or tap Refresh Server."
+                        else -> "No IPs match your current filter thresholds. Try Reset Filters or widen limits."
+                    }
+                    Text(
+                        emptyMsg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            items(filteredResults.size) { idx ->
+                val res = filteredResults[idx]
+                GeoIPResultCard(res = res, onCopy = { onCopyIp(res.ip) })
             }
         }
     }

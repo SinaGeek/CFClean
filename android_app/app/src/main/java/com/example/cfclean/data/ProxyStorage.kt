@@ -26,6 +26,12 @@ object ProxyStorage {
                 put("sni", n.sni)
                 put("path", n.path)
                 put("groupId", n.groupId)
+                put("transport", n.transport)
+                put("security", n.security)
+                put("hostHeader", n.hostHeader)
+                put("flow", n.flow)
+                put("alpn", n.alpn)
+                put("allowInsecure", n.allowInsecure)
                 if (n.pingMs != null) put("pingMs", n.pingMs)
                 if (n.urlMs != null) put("urlMs", n.urlMs)
                 if (n.speedMbps != null) put("speedMbps", n.speedMbps)
@@ -50,6 +56,11 @@ object ProxyStorage {
                     } catch (_: Exception) {
                         ProxyProtocol.VLESS
                     }
+                    val rawUri = o.optString("rawUri")
+                    val hasTransport = o.has("transport")
+                    val fallbackParsed = if (!hasTransport && rawUri.isNotBlank()) {
+                        ProxySubscriptionManager.parseSingleUri(rawUri, o.optString("groupId", ""))
+                    } else null
                     add(
                         ProxyNode(
                             id = o.optString("id"),
@@ -57,14 +68,20 @@ object ProxyStorage {
                             name = o.optString("name"),
                             server = o.optString("server"),
                             port = o.optInt("port", 443),
-                            rawUri = o.optString("rawUri"),
+                            rawUri = rawUri,
                             uuidOrPassword = o.optString("uuidOrPassword", ""),
                             sni = o.optString("sni", ""),
                             path = o.optString("path", "/"),
                             groupId = o.optString("groupId", ""),
                             pingMs = if (o.has("pingMs") && !o.isNull("pingMs")) o.optLong("pingMs") else null,
                             urlMs = if (o.has("urlMs") && !o.isNull("urlMs")) o.optLong("urlMs") else null,
-                            speedMbps = if (o.has("speedMbps") && !o.isNull("speedMbps")) o.optDouble("speedMbps") else null
+                            speedMbps = if (o.has("speedMbps") && !o.isNull("speedMbps")) o.optDouble("speedMbps") else null,
+                            transport = if (hasTransport) o.optString("transport", "tcp") else fallbackParsed?.transport ?: "tcp",
+                            security = if (hasTransport) o.optString("security", "none") else fallbackParsed?.security ?: "none",
+                            hostHeader = if (hasTransport) o.optString("hostHeader", "") else fallbackParsed?.hostHeader ?: "",
+                            flow = if (hasTransport) o.optString("flow", "") else fallbackParsed?.flow ?: "",
+                            alpn = if (hasTransport) o.optString("alpn", "") else fallbackParsed?.alpn ?: "",
+                            allowInsecure = if (hasTransport) o.optBoolean("allowInsecure", false) else fallbackParsed?.allowInsecure ?: false
                         )
                     )
                 }

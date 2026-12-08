@@ -20,21 +20,31 @@ object CloudflareDataReporter {
     private const val JSON_MEDIA = "application/json; charset=utf-8"
 
     /**
-     * Base URL of your Cloudflare Worker.
-     * DEPLOYMENT REQUIRED: You must deploy worker.js to Cloudflare Workers first.
-     *
-     * Steps to deploy:
-     * 1. Install Wrangler: npm install -g wrangler
-     * 2. Authenticate: wrangler login
-     * 3. Create D1 database: wrangler d1 create fetchcfclean_db
-     * 4. Apply schema: wrangler d1 execute fetchcfclean_db --remote --file=./schema.sql
-     * 5. Deploy worker: wrangler deploy
-     * 6. Replace WORKER_BASE below with your actual worker URL
-     *
-     * Example: https://fetchcflcean_bot.your-subdomain.workers.dev
+     * Live Cloudflare Worker endpoints backed by D1 (fetchcfclean_db).
+     * Primary uses the custom domain on hima-safety.ir; secondary uses the
+     * workers.dev route in case one hostname is blocked on the local network.
      */
-    private const val WORKER_BASE = "https://fetchcflcean_bot.example.workers.dev"
-    private const val WORKER_URL = "$WORKER_BASE/report"
+    private val WORKER_BASES = listOf(
+        "https://clean.hima-safety.ir",
+        "https://fetchcfclean.hima-safety.workers.dev"
+    )
+
+    private fun executeWithFallback(buildRequest: (String) -> Request): okhttp3.Response? {
+        var lastError: Exception? = null
+        for (base in WORKER_BASES) {
+            try {
+                val resp = client.newCall(buildRequest(base)).execute()
+                if (resp.isSuccessful || resp.code in 400..499) {
+                    return resp
+                }
+                resp.close()
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (lastError != null) throw lastError
+        return null
+    }
 
     /**
      * Sends scan results and statistics to your Cloudflare Worker.
@@ -101,15 +111,22 @@ object CloudflareDataReporter {
                 })
             }
 
-            // Send POST request to Cloudflare Worker
-            val request = Request.Builder()
-                .url(WORKER_URL)
-                .header("Content-Type", JSON_MEDIA)
-                .post(payload.toString().toRequestBody(JSON_MEDIA.toMediaType()))
-                .build()
+            val requestBody = payload.toString().toRequestBody(JSON_MEDIA.toMediaType())
+            val response = executeWithFallback { base ->
+                Request.Builder()
+                    .url("$base/report")
+                    .header("Content-Type", JSON_MEDIA)
+                    .post(requestBody)
+                    .build()
+            } ?: return@withContext "No response from Worker"
 
-            client.newCall(request).execute().use { response ->
-                response.body?.string() ?: "Request sent"
+            response.use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (resp.isSuccessful) {
+                    JSONObject(text).optString("message", "Reported ${ips.size} result(s)")
+                } else {
+                    "HTTP ${resp.code}: $text"
+                }
             }
         } catch (e: Exception) {
             "Error reporting to Cloudflare: ${e.message}"
@@ -126,7 +143,8 @@ object CloudflareDataReporter {
 
     data class ServerResultsResponse(
         val results: List<IPResult> = emptyList(),
-        val averages: ServerAverages? = null
+        val averages: ServerAverages? = null,
+        val error: String? = null
     )
 
     /**
@@ -139,22 +157,27 @@ object CloudflareDataReporter {
         limit: Int = 100
     ): ServerResultsResponse = withContext(Dispatchers.IO) {
         try {
-            val urlBuilder = StringBuilder("$WORKER_BASE/results?limit=${limit.coerceIn(1, 200)}")
+            val queryBuilder = StringBuilder("/results?limit=${limit.coerceIn(1, 200)}")
             if (city.isNotBlank()) {
-                urlBuilder.append("&city=").append(java.net.URLEncoder.encode(city, "UTF-8"))
+                queryBuilder.append("&city=").append(java.net.URLEncoder.encode(city, "UTF-8"))
             }
             if (isp.isNotBlank()) {
-                urlBuilder.append("&isp=").append(java.net.URLEncoder.encode(isp, "UTF-8"))
+                queryBuilder.append("&isp=").append(java.net.URLEncoder.encode(isp, "UTF-8"))
             }
+            val pathAndQuery = queryBuilder.toString()
 
-            val request = Request.Builder()
-                .url(urlBuilder.toString())
-                .get()
-                .build()
+            val response = executeWithFallback { base ->
+                Request.Builder()
+                    .url("$base$pathAndQuery")
+                    .get()
+                    .build()
+            } ?: return@withContext ServerResultsResponse(error = "Worker unreachable")
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext ServerResultsResponse()
-                val body = JSONObject(response.body?.string() ?: "{}")
+            response.use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext ServerResultsResponse(error = "Server returned HTTP ${resp.code}")
+                }
+                val body = JSONObject(resp.body?.string() ?: "{}")
                 val arr = body.optJSONArray("results") ?: org.json.JSONArray()
                 val list = buildList {
                     for (i in 0 until arr.length()) {
@@ -188,8 +211,8 @@ object CloudflareDataReporter {
 
                 ServerResultsResponse(results = list, averages = averages)
             }
-        } catch (_: Exception) {
-            ServerResultsResponse()
+        } catch (e: Exception) {
+            ServerResultsResponse(error = e.message ?: "Failed to load server results")
         }
     }
 
@@ -210,14 +233,16 @@ object CloudflareDataReporter {
     private suspend fun fetchTopValues(kind: String, limit: Int): List<String> =
         withContext(Dispatchers.IO) {
             try {
-                val request = Request.Builder()
-                    .url("$WORKER_BASE/$kind?limit=${limit.coerceIn(1, 50)}")
-                    .get()
-                    .build()
+                val response = executeWithFallback { base ->
+                    Request.Builder()
+                        .url("$base/$kind?limit=${limit.coerceIn(1, 50)}")
+                        .get()
+                        .build()
+                } ?: return@withContext emptyList()
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withContext emptyList()
-                    val body = JSONObject(response.body?.string() ?: "{}")
+                response.use { resp ->
+                    if (!resp.isSuccessful) return@withContext emptyList()
+                    val body = JSONObject(resp.body?.string() ?: "{}")
                     val data = body.optJSONArray("data") ?: return@withContext emptyList()
                     buildList {
                         for (i in 0 until data.length()) {

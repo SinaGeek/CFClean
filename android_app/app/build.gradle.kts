@@ -25,7 +25,9 @@ android {
         // variable (or the GitHub secret of the same name) at build time.
         // It must be identical to the Worker secret set with:
         //   wrangler secret put APP_SIGNING_SECRET
-        val appSigningSecret = System.getenv("APP_SIGNING_SECRET") ?: "CHANGE_ME_APP_SIGNING_SECRET"
+        val appSigningSecret = System.getenv("APP_SIGNING_SECRET")
+            ?.takeIf { it.isNotBlank() }
+            ?: "CHANGE_ME_APP_SIGNING_SECRET"
         val escapedSecret = appSigningSecret.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "APP_SIGNING_SECRET", "\"$escapedSecret\"")
     }

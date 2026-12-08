@@ -16,21 +16,52 @@ object GeoIpService {
     private var cachedOwnInfo: Pair<String, String>? = null
 
     fun getIpInfo(ip: String): Pair<String, String> {
+        fetchIpSb(ip)?.let { return it }
+        fetchIpInfoIo(ip)?.let { return it }
+        return Pair("Unknown", "Unknown")
+    }
+
+    private fun fetchIpSb(ip: String): Pair<String, String>? {
         return try {
             val request = Request.Builder()
                 .url("https://api.ip.sb/geoip/$ip")
+                .header("User-Agent", "CleanCF/1.2")
                 .build()
 
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return Pair("Unknown", "Unknown")
-
+                if (!response.isSuccessful) return null
                 val json = JSONObject(response.body?.string() ?: "{}")
-                val city = json.optString("city", "Unknown")
-                val isp = json.optString("isp", "Unknown")
+                val city = sequenceOf("city", "region", "country")
+                    .map { json.optString(it, "").trim() }
+                    .firstOrNull { it.isNotEmpty() } ?: "Unknown"
+                val isp = sequenceOf("isp", "organization", "asn_organization")
+                    .map { json.optString(it, "").trim() }
+                    .firstOrNull { it.isNotEmpty() } ?: "Unknown"
                 Pair(city, isp)
             }
-        } catch (e: Exception) {
-            Pair("Unknown", "Unknown")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchIpInfoIo(ip: String): Pair<String, String>? {
+        return try {
+            val request = Request.Builder()
+                .url("https://ipinfo.io/$ip/json")
+                .header("User-Agent", "CleanCF/1.2")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val json = JSONObject(response.body?.string() ?: "{}")
+                val city = sequenceOf("city", "region", "country")
+                    .map { json.optString(it, "").trim() }
+                    .firstOrNull { it.isNotEmpty() } ?: "Unknown"
+                val isp = json.optString("org", "").trim().ifEmpty { "Unknown" }
+                Pair(city, isp)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -1,5 +1,6 @@
 package com.example.cfclean.ui
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import com.example.cfclean.BuildConfig
 import com.example.cfclean.data.AppSettings
 import com.example.cfclean.data.ProxyGroup
+import com.example.cfclean.data.ProxySubscriptionManager
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppDrawerContent(
@@ -31,8 +35,37 @@ fun AppDrawerContent(
     onOpenHelp: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showAddGroup by remember { mutableStateOf(false) }
+    var fetchingGroupId by remember { mutableStateOf<String?>(null) }
+    var isUpdatingAll by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { ProxyState.load(context) }
+
+    fun fetchGroup(group: ProxyGroup) {
+        if (group.url.isBlank() || fetchingGroupId != null) return
+        scope.launch {
+            fetchingGroupId = group.id
+            val res = ProxySubscriptionManager.fetchSubscription(group.url, group.id)
+            fetchingGroupId = null
+            res.fold(
+                onSuccess = { fetched ->
+                    ProxyState.replaceNodesForGroup(context, group.id, fetched)
+                    Toast.makeText(
+                        context,
+                        "Updated \"${group.name}\": ${fetched.size} config(s)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onFailure = { err ->
+                    Toast.makeText(
+                        context,
+                        "Update failed (${group.name}): ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+        }
+    }
 
     ModalDrawerSheet {
         Column(
@@ -67,6 +100,7 @@ fun AppDrawerContent(
 
             ProxyState.groups.forEach { group ->
                 val count = ProxyState.nodes.count { it.groupId == group.id }
+                val isFetchingThis = fetchingGroupId == group.id
                 DrawerItem(
                     icon = { Icon(Icons.Default.List, contentDescription = null) },
                     title = group.name,
@@ -76,6 +110,10 @@ fun AppDrawerContent(
                         ProxyState.setActiveGroup(context, group.id)
                         onClose()
                     },
+                    onRefresh = if (group.url.isNotBlank()) {
+                        { fetchGroup(group) }
+                    } else null,
+                    isRefreshing = isFetchingThis,
                     onDelete = {
                         ProxyState.deleteGroup(context, group.id)
                         Toast.makeText(context, "Removed group ${group.name}", Toast.LENGTH_SHORT).show()
@@ -85,11 +123,52 @@ fun AppDrawerContent(
 
             DrawerItem(
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                title = "Add subscription group",
+                title = "Add subscription",
                 trailing = null,
                 selected = false,
                 onClick = { showAddGroup = true }
             )
+
+            val urlGroups = ProxyState.groups.filter { it.url.isNotBlank() }
+            if (urlGroups.isNotEmpty()) {
+                DrawerItem(
+                    icon = {
+                        if (isUpdatingAll) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                        }
+                    },
+                    title = if (isUpdatingAll) "Updating subscriptions…" else "Update all subscriptions",
+                    trailing = "${urlGroups.size}",
+                    selected = false,
+                    onClick = {
+                        if (isUpdatingAll) return@DrawerItem
+                        scope.launch {
+                            isUpdatingAll = true
+                            var totalLoaded = 0
+                            var failures = 0
+                            for (g in urlGroups) {
+                                val res = ProxySubscriptionManager.fetchSubscription(g.url, g.id)
+                                res.fold(
+                                    onSuccess = { fetched ->
+                                        ProxyState.replaceNodesForGroup(context, g.id, fetched)
+                                        totalLoaded += fetched.size
+                                    },
+                                    onFailure = { failures++ }
+                                )
+                            }
+                            isUpdatingAll = false
+                            val msg = if (failures == 0) {
+                                "Updated ${urlGroups.size} subscription(s): $totalLoaded config(s)"
+                            } else {
+                                "Loaded $totalLoaded config(s), $failures failed"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                )
+            }
 
             Spacer(Modifier.height(8.dp))
             Divider()
@@ -152,12 +231,20 @@ fun AppDrawerContent(
     if (showAddGroup) {
         AddGroupDialog(
             onDismiss = { showAddGroup = false },
-            onAdd = { name, url ->
-                val group = ProxyGroup(id = UUID.randomUUID().toString(), name = name, url = url)
+            onAdd = { rawName, rawUrl ->
+                val url = rawUrl.trim()
+                val resolvedName = rawName.trim().ifBlank {
+                    runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { !it.isNullOrBlank() } ?: "Subscription"
+                }
+                val group = ProxyGroup(id = UUID.randomUUID().toString(), name = resolvedName, url = url)
                 ProxyState.upsertGroup(context, group)
                 ProxyState.setActiveGroup(context, group.id)
                 showAddGroup = false
-                Toast.makeText(context, "Group \"$name\" added", Toast.LENGTH_SHORT).show()
+                if (url.isNotBlank()) {
+                    fetchGroup(group)
+                } else {
+                    Toast.makeText(context, "Group \"$resolvedName\" added", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
@@ -181,6 +268,8 @@ private fun DrawerItem(
     trailing: String?,
     selected: Boolean,
     onClick: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
     onDelete: (() -> Unit)? = null
 ) {
     NavigationDrawerItem(
@@ -196,17 +285,36 @@ private fun DrawerItem(
             unselectedContainerColor = MaterialTheme.colorScheme.surface
         )
     )
-    if (onDelete != null) {
+    if (onRefresh != null || onDelete != null) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 56.dp, end = 20.dp),
             horizontalArrangement = Arrangement.End
         ) {
-            TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Delete group", style = MaterialTheme.typography.labelSmall)
+            if (onRefresh != null) {
+                TextButton(
+                    onClick = onRefresh,
+                    enabled = !isRefreshing,
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Fetching…", style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Update", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            if (onDelete != null) {
+                TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
@@ -222,13 +330,13 @@ private fun AddGroupDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Subscription Group") },
+        title = { Text("Add Subscription") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Group name") },
+                    label = { Text("Group name (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -236,6 +344,7 @@ private fun AddGroupDialog(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text("Subscription URL") },
+                    placeholder = { Text("https://...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -244,12 +353,10 @@ private fun AddGroupDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isBlank()) {
-                        return@Button
-                    }
-                    onAdd(name.trim(), url.trim())
+                    if (name.isBlank() && url.isBlank()) return@Button
+                    onAdd(name, url)
                 }
-            ) { Text("Add") }
+            ) { Text(if (url.isNotBlank()) "Add & Fetch" else "Add") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -294,26 +401,25 @@ fun HelpDialog(onDismiss: () -> Unit) {
             ) {
                 Text("1. Scan", fontWeight = FontWeight.Bold)
                 Text(
-                    "Open the Scan tab, choose an IP version and strategy, then start. " +
-                        "Passing IPs are saved and reported.",
+                    "Open the Scan tab, tap Start Scan (or expand Thresholds & Advanced to customize " +
+                        "steps and limits). Passing IPs are saved and reported.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Text("2. Add configs", fontWeight = FontWeight.Bold)
+                Text("2. Subscriptions & Configs", fontWeight = FontWeight.Bold)
                 Text(
-                    "In the Proxy tab paste a subscription URL and tap Fetch Sub, or use " +
-                        "From Clipboard / URI to add a single vless://, ss://, http:// or socks5:// link.",
+                    "Open the menu (☰) to add or update subscription URLs. In the Proxy tab you can " +
+                        "also import single vless://, ss://, http:// or socks5:// links from Clipboard or URI.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text("3. Groups", fontWeight = FontWeight.Bold)
                 Text(
-                    "Use the menu to create subscription groups. Selecting a group filters the list " +
-                        "and fetching updates only that group.",
+                    "Select a subscription group in the menu to filter the Proxy list or update that group.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text("4. Test", fontWeight = FontWeight.Bold)
                 Text(
-                    "Ping measures TCP latency, URL measures TLS handshake latency, and Speed " +
-                        "downloads a test payload. Use Test All to run everything.",
+                    "Ping measures TCP latency, URL tests the proxy handshake, and Speed downloads a " +
+                        "test payload through the config. Use Test All to run everything.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text("5. Connect", fontWeight = FontWeight.Bold)

@@ -59,12 +59,14 @@ class MainActivity : ComponentActivity() {
             var myOrganization by remember { mutableStateOf("") }
             var serverResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
             var serverAverages by remember { mutableStateOf<CloudflareDataReporter.ServerAverages?>(null) }
+            var serverResultsError by remember { mutableStateOf<String?>(null) }
             var isLoadingServerResults by remember { mutableStateOf(false) }
             var searchMaxPing by remember { mutableStateOf("200") }
             var searchMaxJitter by remember { mutableStateOf("100") }
             var searchMaxLatency by remember { mutableStateOf("500") }
             var searchMinUpload by remember { mutableStateOf("0.2") }
             var searchMinDownload by remember { mutableStateOf("2.0") }
+            var searchDefaultsVersion by remember { mutableStateOf(0) }
             var isFastTesting by remember { mutableStateOf(false) }
 
             fun refreshSuggestions() {
@@ -82,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     val response = CloudflareDataReporter.fetchServerResults(limit = 100)
                     serverResults = response.results
                     serverAverages = response.averages
+                    serverResultsError = response.error
                     isLoadingServerResults = false
                 }
             }
@@ -154,21 +157,24 @@ class MainActivity : ComponentActivity() {
                     defaultOrganization = myOrganization,
                     serverResults = serverResults,
                     serverAverages = serverAverages,
+                    serverResultsError = serverResultsError,
                     isLoadingServerResults = isLoadingServerResults,
                     searchMaxPing = searchMaxPing,
                     searchMaxJitter = searchMaxJitter,
                     searchMaxLatency = searchMaxLatency,
                     searchMinUpload = searchMinUpload,
                     searchMinDownload = searchMinDownload,
+                    searchDefaultsVersion = searchDefaultsVersion,
                     onUpdateSearchDefaults = { ping, jitter, latency, upload, download, sourceLabel ->
                         searchMaxPing = ping
                         searchMaxJitter = jitter
                         searchMaxLatency = latency
                         searchMinUpload = upload
                         searchMinDownload = download
+                        searchDefaultsVersion++
                         Toast.makeText(
                             applicationContext,
-                            "Loaded $sourceLabel averages as search defaults (Ping ≤ $ping, Jitter ≤ $jitter, Latency ≤ $latency, Up ≥ $upload, Down ≥ $download)",
+                            "Applied $sourceLabel averages to scan & search thresholds (Ping ≤ $ping, Jitter ≤ $jitter, Latency ≤ $latency, Up ≥ $upload, Down ≥ $download)",
                             Toast.LENGTH_LONG
                         ).show()
                     },
@@ -218,6 +224,8 @@ class MainActivity : ComponentActivity() {
                                             )
                                             withContext(Dispatchers.Main) {
                                                 statusMessage = "Reported to Cloudflare: $reportResult"
+                                                refreshSuggestions()
+                                                refreshServerResults()
                                             }
                                         }
                                     }
@@ -328,6 +336,8 @@ class MainActivity : ComponentActivity() {
                                     scanStats = calculateStats(ordered)
                                     isFastTesting = false
                                     statusMessage = "Fast test done for ${ordered.size} IP(s). $reportMessage"
+                                    refreshSuggestions()
+                                    refreshServerResults()
                                 }
                             }
                         }

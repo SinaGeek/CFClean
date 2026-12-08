@@ -12,8 +12,11 @@ import java.nio.ByteBuffer
 
 class CleanVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
+    @Volatile
     private var isRunning = false
     private var packetHandler: TunPacketHandler? = null
+    private var tunOutput: FileOutputStream? = null
+    private val tunWriteLock = Any()
 
     companion object {
         const val ACTION_START = "com.example.cfclean.START_VPN"
@@ -40,6 +43,12 @@ class CleanVpnService : VpnService() {
         val uuidOrPassword = intent?.getStringExtra("UUID_OR_PASSWORD") ?: ""
         val sni = intent?.getStringExtra("SNI") ?: server
         val path = intent?.getStringExtra("PATH") ?: "/"
+        val transport = intent?.getStringExtra("TRANSPORT") ?: "tcp"
+        val security = intent?.getStringExtra("SECURITY") ?: "none"
+        val hostHeader = intent?.getStringExtra("HOST_HEADER") ?: ""
+        val flow = intent?.getStringExtra("FLOW") ?: ""
+        val alpn = intent?.getStringExtra("ALPN") ?: ""
+        val allowInsecure = intent?.getBooleanExtra("ALLOW_INSECURE", false) ?: false
 
         if (server.isBlank()) {
             broadcastStatus("error", "Invalid server address", -1L)
@@ -62,7 +71,13 @@ class CleanVpnService : VpnService() {
             rawUri = rawUri,
             uuidOrPassword = uuidOrPassword,
             sni = sni,
-            path = path
+            path = path,
+            transport = transport,
+            security = security,
+            hostHeader = hostHeader,
+            flow = flow,
+            alpn = alpn,
+            allowInsecure = allowInsecure
         )
 
         startVpn(node)
@@ -77,6 +92,7 @@ class CleanVpnService : VpnService() {
         try {
             val builder = Builder()
                 .setSession("CleanCF: ${node.name}")
+                .setMtu(1500)
                 .addAddress("10.0.0.2", 24)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
@@ -96,25 +112,24 @@ class CleanVpnService : VpnService() {
                 return
             }
 
+            tunOutput = FileOutputStream(vpnInterface!!.fileDescriptor)
             isRunning = true
-            val connectStart = System.currentTimeMillis()
-            packetHandler = TunPacketHandler(node)
-
-            packetHandler?.start(
-                onConnected = {
-                    val ping = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
-                    Log.i(TAG, "Connected to ${node.name} (${node.protocol}) in ${ping}ms")
-                    broadcastStatus("connected", "Connected to ${node.name}", ping)
-                    Thread { runVpnProxyLoop() }.start()
-                },
-                onDataReceived = { data ->
-                    try {
-                        vpnInterface?.fileDescriptor?.let { fd ->
-                            FileOutputStream(fd).write(data)
-                        }
-                    } catch (e: Exception) {
-                        if (isRunning) Log.e(TAG, "Write to TUN error", e)
+            packetHandler = TunPacketHandler(node) { packet ->
+                if (!isRunning) return@TunPacketHandler
+                try {
+                    synchronized(tunWriteLock) {
+                        tunOutput?.write(packet)
                     }
+                } catch (e: Exception) {
+                    if (isRunning) Log.e(TAG, "Write to TUN error", e)
+                }
+            }
+
+            packetHandler?.verifyAndStart(
+                onConnected = { ping ->
+                    Log.i(TAG, "Connected to ${node.name} (${node.protocol}/${node.transportLabel}) in ${ping}ms")
+                    broadcastStatus("connected", "Connected to ${node.name}", ping)
+                    Thread({ runVpnProxyLoop() }, "tun-read-loop").start()
                 },
                 onError = { err ->
                     Log.e(TAG, "Proxy connection error", err)
@@ -142,7 +157,7 @@ class CleanVpnService : VpnService() {
                     packetHandler?.processPacket(data)
                     packet.clear()
                 } else {
-                    Thread.sleep(10)
+                    Thread.sleep(5)
                 }
             } catch (e: Exception) {
                 if (!isRunning) break
@@ -157,6 +172,7 @@ class CleanVpnService : VpnService() {
             packetHandler?.stop()
         } catch (_: Exception) {}
         packetHandler = null
+        tunOutput = null
 
         try {
             vpnInterface?.close()

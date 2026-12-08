@@ -16,13 +16,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,6 +37,7 @@ import com.example.cfclean.data.ProxyNode
 import com.example.cfclean.data.ProxyProtocol
 import com.example.cfclean.data.ProxySubscriptionManager
 import com.example.cfclean.vpn.CleanVpnService
+import com.example.cfclean.vpn.client.ProxyConnections
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -49,13 +51,6 @@ fun ProxyListTab() {
 
     LaunchedEffect(Unit) { ProxyState.load(context) }
 
-    var subscriptionUrl by remember { mutableStateOf(ProxyState.subscriptionUrl(context)) }
-
-    LaunchedEffect(ProxyState.activeGroupId) {
-        val group = ProxyState.groups.firstOrNull { it.id == ProxyState.activeGroupId }
-        subscriptionUrl = group?.url ?: ProxyState.subscriptionUrl(context)
-    }
-    var isFetching by remember { mutableStateOf(false) }
     var isTestingAll by remember { mutableStateOf(false) }
     var testProgress by remember { mutableStateOf("") }
     var showAddUriDialog by remember { mutableStateOf(false) }
@@ -85,6 +80,13 @@ fun ProxyListTab() {
     }
 
     fun startVpn(node: ProxyNode) {
+        val unsupported = ProxyConnections.unsupportedReason(node)
+        if (unsupported != null) {
+            vpnStatus = "error"
+            vpnMessage = unsupported
+            Toast.makeText(context, unsupported, Toast.LENGTH_LONG).show()
+            return
+        }
         val intent = Intent(context, CleanVpnService::class.java).apply {
             action = CleanVpnService.ACTION_START
             putExtra("NODE_ID", node.id)
@@ -96,6 +98,12 @@ fun ProxyListTab() {
             putExtra("UUID_OR_PASSWORD", node.uuidOrPassword)
             putExtra("SNI", node.sni)
             putExtra("PATH", node.path)
+            putExtra("TRANSPORT", node.transport)
+            putExtra("SECURITY", node.security)
+            putExtra("HOST_HEADER", node.hostHeader)
+            putExtra("FLOW", node.flow)
+            putExtra("ALPN", node.alpn)
+            putExtra("ALLOW_INSECURE", node.allowInsecure)
         }
         context.startService(intent)
     }
@@ -165,122 +173,71 @@ fun ProxyListTab() {
         }
     }
 
+    val activeGroupTitle = ProxyState.activeGroupId?.let { id ->
+        ProxyState.groups.firstOrNull { it.id == id }?.name
+    } ?: "All configs"
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Compact v2rayNG / NekoBox-style action bar (subscriptions live in the hamburger drawer).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = activeGroupTitle,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    if (text.isBlank()) {
+                        Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val added = ProxyState.importText(context, text)
+                        Toast.makeText(
+                            context,
+                            if (added > 0) "Added $added config(s) from clipboard" else "No supported config in clipboard",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "Subscription / Configs",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                            if (text.isBlank()) {
-                                Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-                            } else {
-                                val added = ProxyState.importText(context, text)
-                                Toast.makeText(
-                                    context,
-                                    if (added > 0) "Added $added config(s) from clipboard" else "No supported config in clipboard",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("From Clipboard")
-                    }
-                }
+                Text("Clipboard", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { showAddUriDialog = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("URI", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = { testAll() },
+                enabled = ProxyState.visibleNodes().isNotEmpty() && !isTestingAll,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(if (isTestingAll) "Testing…" else "Test All", style = MaterialTheme.typography.labelMedium)
+            }
+        }
 
-                OutlinedTextField(
-                    value = subscriptionUrl,
-                    onValueChange = {
-                        subscriptionUrl = it
-                        ProxyState.setSubscriptionUrl(context, it)
-                    },
-                    label = { Text("Subscription URL") },
-                    placeholder = { Text("https://...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            if (subscriptionUrl.isBlank()) {
-                                Toast.makeText(context, "Enter a subscription URL", Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-                            scope.launch {
-                                isFetching = true
-                                val groupId = ProxyState.activeGroupId ?: ""
-                                val res = ProxySubscriptionManager.fetchSubscription(subscriptionUrl, groupId)
-                                isFetching = false
-                                res.fold(
-                                    onSuccess = { fetched ->
-                                        ProxyState.replaceNodesForGroup(context, groupId, fetched)
-                                        Toast.makeText(context, "Loaded ${fetched.size} configs", Toast.LENGTH_SHORT).show()
-                                    },
-                                    onFailure = { err ->
-                                        Toast.makeText(context, "Fetch failed: ${err.message}", Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        },
-                        enabled = !isFetching,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (isFetching) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Fetching…")
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Fetch Sub")
-                        }
-                    }
-
-                    OutlinedButton(onClick = { showAddUriDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("URI")
-                    }
-
-                    OutlinedButton(
-                        onClick = { testAll() },
-                        enabled = ProxyState.visibleNodes().isNotEmpty() && !isTestingAll
-                    ) {
-                        Text(if (isTestingAll) "Testing…" else "Test All")
-                    }
-                }
-
-                if (isTestingAll && testProgress.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(testProgress, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+        if (isTestingAll && testProgress.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(testProgress, style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -294,7 +251,7 @@ fun ProxyListTab() {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "No configs yet.\nFetch a subscription, add from clipboard, or tap URI.",
+                    "No configs yet.\nOpen the menu (☰) to add a subscription, or add from Clipboard / URI.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -357,8 +314,13 @@ fun ProxyListTab() {
                                         )
                                     }
                                     Spacer(Modifier.height(2.dp))
+                                    val detail = if (node.protocol == ProxyProtocol.VLESS) {
+                                        "${node.server}:${node.port} • ${node.transportLabel}"
+                                    } else {
+                                        "${node.server}:${node.port}"
+                                    }
                                     Text(
-                                        "${node.server}:${node.port}",
+                                        detail,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -381,7 +343,6 @@ fun ProxyListTab() {
                                 }
                             }
 
-                            // Live test results row, updated in place under the link.
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -445,7 +406,7 @@ fun ProxyListTab() {
                         text = statusLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (vpnStatus == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -556,13 +517,19 @@ private fun EditProxyDialog(
     var port by remember { mutableStateOf(node.port.toString()) }
     var secret by remember { mutableStateOf(node.uuidOrPassword) }
     var sni by remember { mutableStateOf(node.sni) }
+    var hostHeader by remember { mutableStateOf(node.hostHeader) }
     var path by remember { mutableStateOf(node.path) }
+    var transport by remember { mutableStateOf(node.transport) }
+    var security by remember { mutableStateOf(node.security) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit ${node.protocol.label} Config") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -595,10 +562,33 @@ private fun EditProxyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (node.protocol == ProxyProtocol.VLESS) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = transport,
+                            onValueChange = { transport = it.lowercase() },
+                            label = { Text("Transport (ws/tcp)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = security,
+                            onValueChange = { security = it.lowercase() },
+                            label = { Text("Security (tls/none)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     OutlinedTextField(
                         value = sni,
                         onValueChange = { sni = it },
                         label = { Text("SNI") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = hostHeader,
+                        onValueChange = { hostHeader = it },
+                        label = { Text("Host Header") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -619,8 +609,11 @@ private fun EditProxyDialog(
                     server = server.trim(),
                     port = port.toIntOrNull() ?: node.port,
                     uuidOrPassword = secret,
-                    sni = sni,
-                    path = path
+                    sni = sni.trim(),
+                    hostHeader = hostHeader.trim(),
+                    path = path.ifBlank { "/" },
+                    transport = transport.trim().ifBlank { "tcp" },
+                    security = security.trim().ifBlank { "none" }
                 )
                 val withUri = updated.copy(rawUri = updated.toUri())
                 onSave(withUri)
