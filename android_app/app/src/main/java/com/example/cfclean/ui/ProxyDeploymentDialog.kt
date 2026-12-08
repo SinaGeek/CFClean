@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.net.VpnService
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -132,18 +132,26 @@ fun ProxyDeploymentDialog(
                                 ) {
                                     Text("Copy VLESS")
                                 }
-                                OutlinedButton(
+                                Button(
                                     onClick = {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(vless))
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, "No compatible client (v2rayNG/NekoBox) installed", Toast.LENGTH_LONG).show()
+                                        val intent = Intent(context, com.example.cfclean.vpn.CleanVpnService::class.java).apply {
+                                            action = com.example.cfclean.vpn.CleanVpnService.ACTION_START
+                                            putExtra("WORKER_DOMAIN", link)
+                                            putExtra("CLEAN_IP", selectedIp)
+                                            putExtra("UUID", config.uuid)
+                                        }
+                                        val vpnIntent = VpnService.prepare(context)
+                                        if (vpnIntent != null) {
+                                            Toast.makeText(context, "Please grant VPN permission", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            context.startService(intent)
+                                            Toast.makeText(context, "Native Clean CF VPN Started!", Toast.LENGTH_SHORT).show()
                                         }
                                     },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Open in VPN App")
+                                    Text("Start Native VPN")
                                 }
                             }
                         }
