@@ -73,7 +73,7 @@ fun MainScreen(
 
     // Refresh the top cities / organizations whenever the GeoIP tab is opened.
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 2) onRefreshSuggestions()
+        if (selectedTab == 3) onRefreshSuggestions()
     }
 
     var showProxyDialog by remember { mutableStateOf(false) }
@@ -130,21 +130,28 @@ fun MainScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Scanner (${liveResults.size})") }
+                    text = { Text("Proxy", maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Saved IPs (${savedResults.size})") }
+                    text = { Text("Scan (${liveResults.size})", maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("GeoIP Best Results") }
+                    text = { Text("Saved (${savedResults.size})", maxLines = 1) }
+                )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("GeoIP", maxLines = 1) }
                 )
             }
 
             if (selectedTab == 0) {
+                ProxyListTab()
+            } else if (selectedTab == 1) {
                 ScannerTab(
                     isScanning = isScanning,
                     progress = progress,
@@ -211,7 +218,7 @@ fun MainScreen(
                     onStopScan = onStopScan,
                     onCopyIp = onCopyIp
                 )
-            } else if (selectedTab == 1) {
+            } else if (selectedTab == 2) {
                 SavedIpsTab(
                     savedResults = savedResults,
                     isFastTesting = isFastTesting,
