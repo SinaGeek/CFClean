@@ -1,0 +1,61 @@
+name: Build and Release APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: gradle
+    
+    - name: Grant execute permission for gradlew
+      run: chmod +x android_app/gradlew
+    
+    - name: Build with Gradle
+      run: |
+        cd android_app
+        ./gradlew assembleRelease --no-daemon
+    
+    - name: Sign APK
+      run: |
+        cd android_app
+        # For now, using debug key. In production, use proper release key
+        echo "Using debug keystore for signing"
+    
+    - name: Upload APK as artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: cf-clean-scanner-apk
+        path: android_app/app/build/outputs/apk/release/*.apk
+        retention-days: 30
+    
+    - name: Get version name
+      id: version
+      run: |
+        VERSION=$(grep "versionName" android_app/app/build.gradle.kts | awk -F'"' '{print $2}')
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+    
+    - name: Create Release
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: v${{ steps.version.outputs.version }}-build-${{ github.run_number }}
+        name: Release v${{ steps.version.outputs.version }} Build ${{ github.run_number }}
+        draft: false
+        prerelease: false
+        files: android_app/app/build/outputs/apk/release/*.apk
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
