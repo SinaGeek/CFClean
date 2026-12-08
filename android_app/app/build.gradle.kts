@@ -19,6 +19,15 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Shared secret used to sign every reported result (HMAC-SHA256).
+        // Never commit the real value: set the APP_SIGNING_SECRET environment
+        // variable (or the GitHub secret of the same name) at build time.
+        // It must be identical to the Worker secret set with:
+        //   wrangler secret put APP_SIGNING_SECRET
+        val appSigningSecret = System.getenv("APP_SIGNING_SECRET") ?: "CHANGE_ME_APP_SIGNING_SECRET"
+        val escapedSecret = appSigningSecret.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "APP_SIGNING_SECRET", "\"$escapedSecret\"")
     }
 
     buildTypes {
@@ -43,6 +52,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

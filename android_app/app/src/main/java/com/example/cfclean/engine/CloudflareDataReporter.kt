@@ -51,10 +51,24 @@ object CloudflareDataReporter {
         userAgent: String = "CleanCF-Android-Scanner"
     ): String = withContext(Dispatchers.IO) {
         try {
+            // One timestamp + nonce for the whole report. Every result signature
+            // and the batch signature are bound to them (replay protection).
+            val timestamp = System.currentTimeMillis()
+            val nonce = ResultSigner.newNonce()
+            val resultSignatures = ips.map { ResultSigner.signatureForResult(it, timestamp) }
+            val batchSignature = ResultSigner.signatureForBatch(
+                agent = userAgent,
+                timestamp = timestamp,
+                nonce = nonce,
+                resultSignatures = resultSignatures
+            )
+
             // Build JSON payload with scan statistics and individual IP results
             val payload = JSONObject().apply {
                 put("agent", userAgent)
-                put("timestamp", System.currentTimeMillis())
+                put("timestamp", timestamp)
+                put("nonce", nonce)
+                put("signature", batchSignature)
 
                 // Add aggregate statistics object
                 put("stats", JSONObject().apply {
@@ -69,8 +83,9 @@ object CloudflareDataReporter {
                     put("avg_download", stats.avgDownload)
                 })
 
-                // Add array of individual IP results with GeoIP data
-                put("results", ips.map { ip ->
+                // Add array of individual IP results with GeoIP data and a
+                // per-result HMAC signature.
+                put("results", ips.mapIndexed { index, ip ->
                     JSONObject().apply {
                         put("ip", ip.ip)
                         put("city", ip.city)
@@ -80,6 +95,8 @@ object CloudflareDataReporter {
                         put("latency", ip.latency)
                         put("upload_speed", ip.uploadSpeed)
                         put("download_speed", ip.downloadSpeed)
+                        put("timestamp", ip.timestamp)
+                        put("signature", resultSignatures[index])
                     }
                 })
             }

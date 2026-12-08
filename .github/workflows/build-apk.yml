@@ -25,6 +25,8 @@ jobs:
       run: chmod +x android_app/gradlew
     
     - name: Build with Gradle
+      env:
+        APP_SIGNING_SECRET: ${{ secrets.APP_SIGNING_SECRET }}
       run: |
         cd android_app
         ./gradlew :app:assembleRelease --stacktrace
