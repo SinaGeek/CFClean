@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 object CloudflareDataReporter {
 
@@ -20,7 +21,16 @@ object CloudflareDataReporter {
 
     /**
      * POST endpoint for your Cloudflare Worker.
-     * Replace this URL with your actual Worker URL after deploying with Wrangler.
+     * DEPLOYMENT REQUIRED: You must deploy worker.js to Cloudflare Workers first.
+     * 
+     * Steps to deploy:
+     * 1. Install Wrangler: npm install -g wrangler
+     * 2. Authenticate: wrangler login
+     * 3. Create D1 database: wrangler d1 create fetchcfclean_db
+     * 4. Apply schema: wrangler d1 execute fetchcfclean_db --file=./schema.sql
+     * 5. Deploy worker: wrangler deploy
+     * 6. Replace WORKER_URL below with your actual worker URL
+     * 
      * Example: https://fetchcflcean_bot.your-subdomain.workers.dev/report
      */
     private const val WORKER_URL = "https://fetchcflcean_bot.example.workers.dev/report"
@@ -39,7 +49,7 @@ object CloudflareDataReporter {
         stats: ScanStats,
         userAgent: String = "CleanCF-Android-Scanner"
     ): String = withContext(Dispatchers.IO) {
-        return try {
+        try {
             // Build JSON payload with scan statistics and individual IP results
             val payload = JSONObject().apply {
                 put("agent", userAgent)
@@ -110,28 +120,25 @@ object CloudflareDataReporter {
      */
     fun calculateStats(results: List<IPResult>): ScanStats {
         // Filter out invalid (zero or negative) values
-        val pings = results.map { it.ping }.filter { it > 0 }
+        val pings = results.map { it.ping.toDouble() }.filter { it > 0 }
         val uploads = results.map { it.uploadSpeed }.filter { it > 0 }
         val downloads = results.map { it.downloadSpeed }.filter { it > 0 }
 
         // Helper functions for calculating statistics
-        fun avg(list: List<Long>): Double = if (list.isEmpty()) 0.0 else list.sum() / list.size
-        fun avgDouble(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.sum() / list.size
-        fun maxOf(list: List<Long>): Long = if (list.isEmpty()) 0L else list.maxOrNull() ?: 0L
-        fun maxOfDouble(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.maxOrNull() ?: 0.0
-        fun minOf(list: List<Long>): Long = if (list.isEmpty()) 0L else list.minOrNull() ?: 0L
-        fun minOfDouble(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.minOrNull() ?: 0.0
+        fun avg(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.sum() / list.size
+        fun maxOf(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.maxOrNull() ?: 0.0
+        fun minOf(list: List<Double>): Double = if (list.isEmpty()) 0.0 else list.minOrNull() ?: 0.0
 
         return ScanStats(
-            maxPing = maxOf(pings),
-            minPing = minOf(pings),
+            maxPing = maxOf(pings).toLong(),
+            minPing = minOf(pings).toLong(),
             avgPing = avg(pings),
-            maxUpload = maxOfDouble(uploads),
-            minUpload = minOfDouble(uploads),
-            avgUpload = avgDouble(uploads),
-            maxDownload = maxOfDouble(downloads),
-            minDownload = minOfDouble(downloads),
-            avgDownload = avgDouble(downloads)
+            maxUpload = maxOf(uploads),
+            minUpload = minOf(uploads),
+            avgUpload = avg(uploads),
+            maxDownload = maxOf(downloads),
+            minDownload = minOf(downloads),
+            avgDownload = avg(downloads)
         )
     }
 }

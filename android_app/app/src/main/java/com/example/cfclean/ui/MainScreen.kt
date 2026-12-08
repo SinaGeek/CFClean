@@ -26,7 +26,8 @@ import com.example.cfclean.engine.IPResult
 import com.example.cfclean.engine.ScanConfig
 import com.example.cfclean.engine.ScanPhase
 import com.example.cfclean.engine.ScanProgress
-import com.example.cfclean.engine.ScanStats
+import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
+import java.text.DecimalFormat
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,6 +111,11 @@ fun MainScreen(
                     onClick = { selectedTab = 1 },
                     text = { Text("Saved IPs (${savedResults.size})") }
                 )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("GeoIP Best Results") }
+                )
             }
 
             if (selectedTab == 0) {
@@ -179,7 +185,7 @@ fun MainScreen(
                     onStopScan = onStopScan,
                     onCopyIp = onCopyIp
                 )
-            } else {
+            } else if (selectedTab == 1) {
                 SavedIpsTab(
                     savedResults = savedResults,
                     scanStats = scanStats,
@@ -190,6 +196,11 @@ fun MainScreen(
                     onShare = onShareSaved,
                     onOpenCfDialog = { showCfDialog = true },
                     onClear = onClearSaved
+                )
+            } else {
+                GeoIPDetectionTab(
+                    savedResults = savedResults,
+                    onCopyIp = onCopyIp
                 )
             }
         }
@@ -549,14 +560,14 @@ private fun ScannerTab(
                             StatBox(title = "Min Ping", value = "${scanStats.minPing} ms")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatBox(title = "Avg Upload", value = "${scanStats.avgUpload.toString(DecimalFormat("0.00"))} Mbps")
-                            StatBox(title = "Max Upload", value = "${scanStats.maxUpload.toString(DecimalFormat("0.00"))} Mbps")
-                            StatBox(title = "Min Upload", value = "${scanStats.minUpload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(scanStats.avgUpload)} Mbps")
+                            StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(scanStats.maxUpload)} Mbps")
+                            StatBox(title = "Min Upload", value = "${DecimalFormat("0.00").format(scanStats.minUpload)} Mbps")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatBox(title = "Avg Download", value = "${scanStats.avgDownload.toString(DecimalFormat("0.00"))} Mbps")
-                            StatBox(title = "Max Download", value = "${scanStats.maxDownload.toString(DecimalFormat("0.00"))} Mbps")
-                            StatBox(title = "Min Download", value = "${scanStats.minDownload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(scanStats.avgDownload)} Mbps")
+                            StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(scanStats.maxDownload)} Mbps")
+                            StatBox(title = "Min Download", value = "${DecimalFormat("0.00").format(scanStats.minDownload)} Mbps")
                         }
                     }
                 }
@@ -570,7 +581,7 @@ private fun ScannerTab(
 }
 
 @Composable
-private fun StatBox(title: String, value: String) {
+private fun RowScope.StatBox(title: String, value: String) {
     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
@@ -623,10 +634,10 @@ private fun SavedIpsTab(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatBox(title = "Avg Ping", value = "${scanStats.avgPing.toInt()} ms")
                         StatBox(title = "Max Ping", value = "${scanStats.maxPing} ms")
-                        StatBox(title = "Avg Upload", value = "${scanStats.avgUpload.toString(DecimalFormat("0.00"))} Mbps")
-                        StatBox(title = "Max Upload", value = "${scanStats.maxUpload.toString(DecimalFormat("0.00"))} Mbps")
-                        StatBox(title = "Avg Download", value = "${scanStats.avgDownload.toString(DecimalFormat("0.00"))} Mbps")
-                        StatBox(title = "Max Download", value = "${scanStats.maxDownload.toString(DecimalFormat("0.00"))} Mbps")
+                        StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(scanStats.avgUpload)} Mbps")
+                        StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(scanStats.maxUpload)} Mbps")
+                        StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(scanStats.avgDownload)} Mbps")
+                        StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(scanStats.maxDownload)} Mbps")
                     }
                 }
             }
@@ -704,6 +715,213 @@ private fun SavedIpsTab(
                 items(savedResults, key = { it.ip }) { res ->
                     IpResultCard(res = res, onCopy = { onCopyIp(res.ip) })
                 }
+            }
+        }
+    }
+}
+
+// NEW: Third Tab - GeoIP Best Results Analysis
+@Composable
+private fun GeoIPDetectionTab(
+    savedResults: List<IPResult>,
+    onCopyIp: (String) -> Unit
+) {
+    // Filter state
+    var selectedRegion by remember { mutableStateOf("") }
+    var selectedOrganization by remember { mutableStateOf("") }
+    var maxPingFilterText by remember { mutableStateOf("") }
+    var maxUploadFilterText by remember { mutableStateOf("") }
+    var maxDownloadFilterText by remember { mutableStateOf("") }
+    var sortByPing by remember { mutableStateOf(true) }
+
+    // Extract unique regions and organizations from saved results
+    val allRegions = savedResults.map { it.city }.distinct().sorted()
+    val allOrganizations = savedResults.map { it.isp }.distinct().sorted()
+
+    // Filter results based on criteria
+    val filteredResults = savedResults.filter { ip ->
+        val regionMatch = selectedRegion.isEmpty() || ip.city == selectedRegion
+        val orgMatch = selectedOrganization.isEmpty() || ip.isp == selectedOrganization
+        val pingMatch = maxPingFilterText.isBlank() || ip.ping <= maxPingFilterText.toLongOrNull() ?: Long.MAX_VALUE
+        val uploadMatch = maxUploadFilterText.isBlank() || ip.uploadSpeed <= maxUploadFilterText.toDoubleOrNull() ?: Double.MAX_VALUE
+        val downloadMatch = maxDownloadFilterText.isBlank() || ip.downloadSpeed <= maxDownloadFilterText.toDoubleOrNull() ?: Double.MAX_VALUE
+        regionMatch && orgMatch && pingMatch && uploadMatch && downloadMatch
+    }.sortedBy { 
+        if (sortByPing) it.ping.toDouble() else -it.downloadSpeed
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("GeoIP Best Results Analysis", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        
+        Text(
+            text = "Filter by region, organization, and performance thresholds to find the best IPs for your location.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Filter controls - simple text fields instead of dropdowns for compatibility
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = selectedRegion,
+                        onValueChange = { selectedRegion = it },
+                        label = { Text("Region / City") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = selectedOrganization,
+                        onValueChange = { selectedOrganization = it },
+                        label = { Text("Organization / ISP") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = maxPingFilterText,
+                        onValueChange = { maxPingFilterText = it },
+                        label = { Text("Max Ping (ms)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = maxUploadFilterText,
+                        onValueChange = { maxUploadFilterText = it },
+                        label = { Text("Max Upload (Mbps)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = maxDownloadFilterText,
+                        onValueChange = { maxDownloadFilterText = it },
+                        label = { Text("Max Download (Mbps)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        RadioButton(
+                            selected = sortByPing,
+                            onClick = { sortByPing = true }
+                        )
+                        Text("Sort by Ping (Lowest First)")
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        RadioButton(
+                            selected = !sortByPing,
+                            onClick = { sortByPing = false }
+                        )
+                        Text("Sort by Download Speed (Highest First)")
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        selectedRegion = ""
+                        selectedOrganization = ""
+                        maxPingFilterText = ""
+                        maxUploadFilterText = ""
+                        maxDownloadFilterText = ""
+                    }) {
+                        Text("Clear Filters")
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Results summary
+        Text(
+            text = "Found ${filteredResults.size} best IP(s) matching your criteria",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        if (filteredResults.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "No IPs match your filter criteria. Try adjusting the filters.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filteredResults, key = { it.ip }) { res ->
+                    GeoIPResultCard(res = res, onCopy = { onCopyIp(res.ip) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeoIPResultCard(res: IPResult, onCopy: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(res.ip, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "City: ${res.city} | ISP: ${res.isp}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "Ping: ${if (res.ping >= 0) "${res.ping}ms" else "-"} | " +
+                        "Jitter: ${if (res.jitter >= 0) "${res.jitter}ms" else "-"} | " +
+                        "Lat: ${if (res.latency >= 0) "${res.latency}ms" else "-"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Upload: ${res.uploadSpeed} Mbps | Download: ${res.downloadSpeed} Mbps",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            TextButton(onClick = onCopy) {
+                Text("Copy")
             }
         }
     }

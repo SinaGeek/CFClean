@@ -16,7 +16,15 @@ import com.example.cfclean.data.IPRepository
 import com.example.cfclean.data.IpScanMode
 import com.example.cfclean.data.ScanStrategy
 import com.example.cfclean.data.SavedIpsStorage
-import com.example.cfclean.engine.*
+import com.example.cfclean.engine.CloudflareDataReporter
+import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
+import com.example.cfclean.engine.CloudflareDataReporter.calculateStats
+import com.example.cfclean.engine.CloudflareDnsUpdater
+import com.example.cfclean.engine.IPResult
+import com.example.cfclean.engine.IPScanner
+import com.example.cfclean.engine.ScanConfig
+import com.example.cfclean.engine.ScanPhase
+import com.example.cfclean.engine.ScanProgress
 import com.example.cfclean.ui.MainScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -231,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     ScanStrategy.FULL_IPV4_ENUM -> IPRepository.generateCandidateIps(
                         cidrs = filtered,
                         strategy = ScanStrategy.FULL_IPV4_ENUM,
-                        maxCandidates = 1000000, // Support up to 1M IPs
+                        maxCandidates = 1000000,
                         ipsPerCidr = 1
                     )
                     ScanStrategy.BALANCED_SAMPLE -> IPRepository.generateCandidateIps(
