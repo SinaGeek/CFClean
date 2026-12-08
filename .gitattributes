@@ -1,0 +1,5 @@
+# GitHub Linguist: keep the language bar focused on the Android app source.
+# The legacy Python scanner and Worker template have been removed; exclude any
+# copies so they can never skew the repository languages again.
+*.py linguist-detectable=false
+*.js linguist-detectable=false
