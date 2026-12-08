@@ -11,10 +11,24 @@ object SavedIpsStorage {
     private const val CSV_FILE = "selected-ips.csv"
     private const val TXT_FILE = "selected-ips.txt"
 
+    /**
+     * Removes duplicate IPs while keeping the newest measurement.
+     * The original (user) order is preserved: the position of an IP's first
+     * appearance stays the same, only its values are refreshed.
+     */
+    fun dedupeKeepingLast(results: List<IPResult>): List<IPResult> {
+        val map = LinkedHashMap<String, IPResult>(results.size)
+        for (result in results) {
+            map[result.ip] = result
+        }
+        return map.values.toList()
+    }
+
     fun saveAll(context: Context, results: List<IPResult>) {
         try {
+            val deduped = dedupeKeepingLast(results)
             val jsonArray = JSONArray()
-            for (r in results) {
+            for (r in deduped) {
                 val obj = JSONObject().apply {
                     put("ip", r.ip)
                     put("ping", r.ping)
@@ -23,12 +37,14 @@ object SavedIpsStorage {
                     put("uploadSpeed", r.uploadSpeed)
                     put("downloadSpeed", r.downloadSpeed)
                     put("timestamp", r.timestamp)
+                    put("city", r.city)
+                    put("isp", r.isp)
                 }
                 jsonArray.put(obj)
             }
             File(context.filesDir, JSON_FILE).writeText(jsonArray.toString(2))
-            File(context.filesDir, CSV_FILE).writeText(toCsv(results))
-            File(context.filesDir, TXT_FILE).writeText(toTxt(results))
+            File(context.filesDir, CSV_FILE).writeText(toCsv(deduped))
+            File(context.filesDir, TXT_FILE).writeText(toTxt(deduped))
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -50,11 +66,13 @@ object SavedIpsStorage {
                         latency = obj.optLong("latency", -1),
                         uploadSpeed = obj.optDouble("uploadSpeed", 0.0),
                         downloadSpeed = obj.optDouble("downloadSpeed", 0.0),
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        city = obj.optString("city", "Unknown"),
+                        isp = obj.optString("isp", "Unknown")
                     )
                 )
             }
-            list
+            dedupeKeepingLast(list)
         } catch (e: Exception) {
             e.printStackTrace()
             emptyList()

@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
 import com.example.cfclean.data.IPRepository
+import com.example.cfclean.data.IpRanking
 import com.example.cfclean.data.IpScanMode
 import com.example.cfclean.data.ScanStrategy
 import com.example.cfclean.data.SavedIpsStorage
@@ -45,11 +46,24 @@ class MainActivity : ComponentActivity() {
             var savedResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
             var statusMessage by remember { mutableStateOf<String?>(null) }
             var scanStats by remember { mutableStateOf<ScanStats?>(null) }
+            var suggestedCities by remember { mutableStateOf<List<String>>(emptyList()) }
+            var suggestedOrganizations by remember { mutableStateOf<List<String>>(emptyList()) }
+            var isFastTesting by remember { mutableStateOf(false) }
+
+            fun refreshSuggestions() {
+                lifecycleScope.launch {
+                    val cities = CloudflareDataReporter.fetchTopCities(5)
+                    val organizations = CloudflareDataReporter.fetchTopOrganizations(5)
+                    suggestedCities = cities
+                    suggestedOrganizations = organizations
+                }
+            }
 
             LaunchedEffect(Unit) {
                 savedResults = withContext(Dispatchers.IO) {
                     SavedIpsStorage.loadAll(applicationContext)
                 }
+                refreshSuggestions()
             }
 
             val exportTxtLauncher = rememberLauncherForActivityResult(
@@ -97,13 +111,15 @@ class MainActivity : ComponentActivity() {
                     statusMessage = statusMessage,
                     onDismissStatus = { statusMessage = null },
                     scanStats = scanStats,
+                    suggestedCities = suggestedCities,
+                    suggestedOrganizations = suggestedOrganizations,
+                    onRefreshSuggestions = { refreshSuggestions() },
+                    isFastTesting = isFastTesting,
                     onStartScan = { config ->
                         if (!isScanning) {
                             isScanning = true
                             liveResults = emptyList()
-                            savedResults = emptyList()
                             scanStats = null
-                            SavedIpsStorage.clear(applicationContext)
                             progress = ScanProgress(
                                 targetValidCount = config.maxIp,
                                 phase = ScanPhase.PING_AND_JITTER,
@@ -113,10 +129,17 @@ class MainActivity : ComponentActivity() {
                                 config = config,
                                 onProgressUpdate = { p -> progress = p },
                                 onValidIp = { valid ->
-                                    val updatedLive = liveResults + valid
+                                    val updatedLive = (liveResults + valid).distinctBy { it.ip }
                                     liveResults = updatedLive
-                                    val merged = (listOf(valid) + savedResults)
-                                        .distinctBy { it.ip }
+                                    // Update in place when the IP already exists, otherwise append.
+                                    // This keeps the user's saved order stable.
+                                    val merged = savedResults.toMutableList()
+                                    val existingIndex = merged.indexOfFirst { it.ip == valid.ip }
+                                    if (existingIndex >= 0) {
+                                        merged[existingIndex] = valid
+                                    } else {
+                                        merged.add(valid)
+                                    }
                                     savedResults = merged
                                     lifecycleScope.launch(Dispatchers.IO) {
                                         SavedIpsStorage.saveAll(applicationContext, merged)
@@ -147,6 +170,7 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         statusMessage = "Scan complete: $finalCount valid IP(s) saved"
                                     }
+                                    refreshSuggestions()
                                 }
                             )
                         }
@@ -189,6 +213,64 @@ class MainActivity : ComponentActivity() {
                             SavedIpsStorage.clear(applicationContext)
                         }
                         statusMessage = "Cleared saved IPs"
+                    },
+                    onFastTest = {
+                        if (!isFastTesting && savedResults.isNotEmpty()) {
+                            isFastTesting = true
+                            val snapshot = savedResults
+                            statusMessage = "Fast testing ${snapshot.size} saved IP(s)..."
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                val config = ScanConfig(
+                                    maxIp = snapshot.size,
+                                    concurrency = 8,
+                                    port = 443,
+                                    maxPing = 1000,
+                                    maxJitter = 1000,
+                                    maxLatency = 3000,
+                                    minUploadSpeed = 1.0,
+                                    minDownloadSpeed = 2.0,
+                                    testSizeKb = 512,
+                                    enablePing = true,
+                                    enableJitter = true,
+                                    enableUpload = true,
+                                    enableDownload = true
+                                )
+                                val scanner = IPScanner(config)
+                                val refreshed = snapshot.map { previous ->
+                                    val measured = scanner.fastTestIp(
+                                        ip = previous.ip,
+                                        city = previous.city,
+                                        isp = previous.isp
+                                    )
+                                    previous.copy(
+                                        ping = if (measured.ping > 0) measured.ping else previous.ping,
+                                        jitter = if (measured.jitter > 0) measured.jitter else previous.jitter,
+                                        latency = if (measured.latency > 0) measured.latency else previous.latency,
+                                        uploadSpeed = if (measured.uploadSpeed > 0) measured.uploadSpeed else previous.uploadSpeed,
+                                        downloadSpeed = if (measured.downloadSpeed > 0) measured.downloadSpeed else previous.downloadSpeed,
+                                        timestamp = measured.timestamp
+                                    )
+                                }
+                                // Order the best 20 by composite rank (sum of per-metric ranks),
+                                // keeping the rest in the user's original order.
+                                val ordered = IpRanking.orderForDisplay(refreshed, topN = 20)
+                                SavedIpsStorage.saveAll(applicationContext, ordered)
+
+                                val top = ordered.take(20)
+                                val reportMessage = if (top.isNotEmpty()) {
+                                    CloudflareDataReporter.reportResults(top, calculateStats(top))
+                                } else {
+                                    "Nothing to report"
+                                }
+
+                                withContext(Dispatchers.Main) {
+                                    savedResults = ordered
+                                    scanStats = calculateStats(ordered)
+                                    isFastTesting = false
+                                    statusMessage = "Fast test done for ${ordered.size} IP(s). $reportMessage"
+                                }
+                            }
+                        }
                     },
                     onUploadCloudflare = { email, apiKey, zoneId, subdomain, deleteExisting ->
                         lifecycleScope.launch {

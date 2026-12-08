@@ -20,20 +20,21 @@ object CloudflareDataReporter {
     private const val JSON_MEDIA = "application/json; charset=utf-8"
 
     /**
-     * POST endpoint for your Cloudflare Worker.
+     * Base URL of your Cloudflare Worker.
      * DEPLOYMENT REQUIRED: You must deploy worker.js to Cloudflare Workers first.
-     * 
+     *
      * Steps to deploy:
      * 1. Install Wrangler: npm install -g wrangler
      * 2. Authenticate: wrangler login
      * 3. Create D1 database: wrangler d1 create fetchcfclean_db
-     * 4. Apply schema: wrangler d1 execute fetchcfclean_db --file=./schema.sql
+     * 4. Apply schema: wrangler d1 execute fetchcfclean_db --remote --file=./schema.sql
      * 5. Deploy worker: wrangler deploy
-     * 6. Replace WORKER_URL below with your actual worker URL
-     * 
-     * Example: https://fetchcflcean_bot.your-subdomain.workers.dev/report
+     * 6. Replace WORKER_BASE below with your actual worker URL
+     *
+     * Example: https://fetchcflcean_bot.your-subdomain.workers.dev
      */
-    private const val WORKER_URL = "https://fetchcflcean_bot.example.workers.dev/report"
+    private const val WORKER_BASE = "https://fetchcflcean_bot.example.workers.dev"
+    private const val WORKER_URL = "$WORKER_BASE/report"
 
     /**
      * Sends scan results and statistics to your Cloudflare Worker.
@@ -97,6 +98,44 @@ object CloudflareDataReporter {
             "Error reporting to Cloudflare: ${e.message}"
         }
     }
+
+    /**
+     * Fetches the most used cities from the Worker (sorted by usage, then alphabetically).
+     * Returns an empty list when the Worker is unreachable or not deployed yet.
+     */
+    suspend fun fetchTopCities(limit: Int = 5): List<String> =
+        fetchTopValues("cities", limit)
+
+    /**
+     * Fetches the most used organizations / ISPs from the Worker
+     * (sorted by usage, then alphabetically).
+     */
+    suspend fun fetchTopOrganizations(limit: Int = 5): List<String> =
+        fetchTopValues("organizations", limit)
+
+    private suspend fun fetchTopValues(kind: String, limit: Int): List<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url("$WORKER_BASE/$kind?limit=${limit.coerceIn(1, 50)}")
+                    .get()
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext emptyList()
+                    val body = JSONObject(response.body?.string() ?: "{}")
+                    val data = body.optJSONArray("data") ?: return@withContext emptyList()
+                    buildList {
+                        for (i in 0 until data.length()) {
+                            val value = data.optString(i, "").trim()
+                            if (value.isNotEmpty()) add(value)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
 
     /**
      * Data class holding aggregated scan statistics.

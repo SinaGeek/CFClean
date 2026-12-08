@@ -27,6 +27,7 @@ import com.example.cfclean.engine.ScanConfig
 import com.example.cfclean.engine.ScanPhase
 import com.example.cfclean.engine.ScanProgress
 import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
+import com.example.cfclean.engine.CloudflareDataReporter.calculateStats
 import java.text.DecimalFormat
 import kotlin.math.roundToInt
 
@@ -40,6 +41,10 @@ fun MainScreen(
     statusMessage: String?,
     onDismissStatus: () -> Unit,
     scanStats: ScanStats?,
+    suggestedCities: List<String>,
+    suggestedOrganizations: List<String>,
+    onRefreshSuggestions: () -> Unit,
+    isFastTesting: Boolean,
     onStartScan: (ScanConfig) -> Unit,
     onStopScan: () -> Unit,
     onCopyIp: (String) -> Unit,
@@ -48,9 +53,15 @@ fun MainScreen(
     onExportCsv: () -> Unit,
     onShareSaved: () -> Unit,
     onClearSaved: () -> Unit,
+    onFastTest: () -> Unit,
     onUploadCloudflare: (email: String, apiKey: String, zoneId: String, subdomain: String, deleteExisting: Boolean) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
+
+    // Refresh the top cities / organizations whenever the GeoIP tab is opened.
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2) onRefreshSuggestions()
+    }
 
     // Scanner settings state
     var ipMode by remember { mutableStateOf(IpScanMode.IPV4) }
@@ -61,11 +72,11 @@ fun MainScreen(
     var enableDownload by remember { mutableStateOf(true) }
 
     var maxIpText by remember { mutableStateOf("20") }
-    var maxPingText by remember { mutableStateOf("500") }
+    var maxPingText by remember { mutableStateOf("200") }
     var maxJitterText by remember { mutableStateOf("100") }
-    var maxLatencyText by remember { mutableStateOf("1000") }
+    var maxLatencyText by remember { mutableStateOf("500") }
     var minUploadText by remember { mutableStateOf("0.2") }
-    var minDownloadText by remember { mutableStateOf("3.0") }
+    var minDownloadText by remember { mutableStateOf("2.0") }
     var testSizeKbText by remember { mutableStateOf("1024") }
     var portText by remember { mutableStateOf("443") }
     var concurrency by remember { mutableStateOf(24f) }
@@ -165,11 +176,11 @@ fun MainScreen(
                             maxIp = (maxIpText.toIntOrNull() ?: 20).coerceIn(1, 500),
                             concurrency = concurrency.roundToInt().coerceIn(1, 128),
                             port = (portText.toIntOrNull() ?: 443).coerceIn(1, 65535),
-                            maxPing = (maxPingText.toLongOrNull() ?: 500L).coerceAtLeast(50L),
+                            maxPing = (maxPingText.toLongOrNull() ?: 200L).coerceAtLeast(50L),
                             maxJitter = (maxJitterText.toLongOrNull() ?: 100L).coerceAtLeast(10L),
-                            maxLatency = (maxLatencyText.toLongOrNull() ?: 1000L).coerceAtLeast(100L),
+                            maxLatency = (maxLatencyText.toLongOrNull() ?: 500L).coerceAtLeast(100L),
                             minUploadSpeed = (minUploadText.toDoubleOrNull() ?: 0.2).coerceAtLeast(0.0),
-                            minDownloadSpeed = (minDownloadText.toDoubleOrNull() ?: 3.0).coerceAtLeast(0.0),
+                            minDownloadSpeed = (minDownloadText.toDoubleOrNull() ?: 2.0).coerceAtLeast(0.0),
                             testSizeKb = (testSizeKbText.toIntOrNull() ?: 1024).coerceIn(64, 20480),
                             enablePing = enablePing,
                             enableJitter = enableJitter,
@@ -188,7 +199,8 @@ fun MainScreen(
             } else if (selectedTab == 1) {
                 SavedIpsTab(
                     savedResults = savedResults,
-                    scanStats = scanStats,
+                    isFastTesting = isFastTesting,
+                    onFastTest = onFastTest,
                     onCopyIp = onCopyIp,
                     onCopyAll = onCopyAllSaved,
                     onExportTxt = onExportTxt,
@@ -200,6 +212,8 @@ fun MainScreen(
             } else {
                 GeoIPDetectionTab(
                     savedResults = savedResults,
+                    suggestedCities = suggestedCities,
+                    suggestedOrganizations = suggestedOrganizations,
                     onCopyIp = onCopyIp
                 )
             }
@@ -296,7 +310,7 @@ private fun ScannerTab(
                     Divider()
 
                     Text(
-                        "Scan Strategy (Millions Support)",
+                        "Scan Strategy",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -308,7 +322,7 @@ private fun ScannerTab(
                             FilterChip(
                                 selected = scanStrategy == mode,
                                 onClick = { if (!isScanning) onScanStrategyChange(mode) },
-                                label = { Text(mode.label) },
+                                label = { Text(mode.shortLabel) },
                                 enabled = !isScanning
                             )
                         }
@@ -612,7 +626,8 @@ private fun FeatureToggleRow(
 @Composable
 private fun SavedIpsTab(
     savedResults: List<IPResult>,
-    scanStats: ScanStats?,
+    isFastTesting: Boolean,
+    onFastTest: () -> Unit,
     onCopyIp: (String) -> Unit,
     onCopyAll: () -> Unit,
     onExportTxt: () -> Unit,
@@ -627,19 +642,39 @@ private fun SavedIpsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (scanStats != null && savedResults.isNotEmpty()) {
+        val savedStats = remember(savedResults) {
+            if (savedResults.isNotEmpty()) calculateStats(savedResults) else null
+        }
+
+        if (savedStats != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("All-Time Statistics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatBox(title = "Avg Ping", value = "${scanStats.avgPing.toInt()} ms")
-                        StatBox(title = "Max Ping", value = "${scanStats.maxPing} ms")
-                        StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(scanStats.avgUpload)} Mbps")
-                        StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(scanStats.maxUpload)} Mbps")
-                        StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(scanStats.avgDownload)} Mbps")
-                        StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(scanStats.maxDownload)} Mbps")
+                        StatBox(title = "Avg Ping", value = "${savedStats.avgPing.toInt()} ms")
+                        StatBox(title = "Max Ping", value = "${savedStats.maxPing} ms")
+                        StatBox(title = "Avg Upload", value = "${DecimalFormat("0.00").format(savedStats.avgUpload)} Mbps")
+                        StatBox(title = "Max Upload", value = "${DecimalFormat("0.00").format(savedStats.maxUpload)} Mbps")
+                        StatBox(title = "Avg Download", value = "${DecimalFormat("0.00").format(savedStats.avgDownload)} Mbps")
+                        StatBox(title = "Max Download", value = "${DecimalFormat("0.00").format(savedStats.maxDownload)} Mbps")
                     }
                 }
+            }
+        }
+
+        FilledTonalButton(
+            onClick = onFastTest,
+            enabled = savedResults.isNotEmpty() && !isFastTesting,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isFastTesting) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Fast Testing Saved IPs...")
+            } else {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Fast Test Saved IPs (refresh last results)")
             }
         }
 
@@ -724,6 +759,8 @@ private fun SavedIpsTab(
 @Composable
 private fun GeoIPDetectionTab(
     savedResults: List<IPResult>,
+    suggestedCities: List<String>,
+    suggestedOrganizations: List<String>,
     onCopyIp: (String) -> Unit
 ) {
     // Filter state
@@ -734,19 +771,34 @@ private fun GeoIPDetectionTab(
     var maxDownloadFilterText by remember { mutableStateOf("") }
     var sortByPing by remember { mutableStateOf(true) }
 
-    // Extract unique regions and organizations from saved results
-    val allRegions = savedResults.map { it.city }.distinct().sorted()
-    val allOrganizations = savedResults.map { it.isp }.distinct().sorted()
+    // Suggestions from the Worker (top 5 by usage, then alphabetic) plus any
+    // values present in the currently saved results so the list is never empty.
+    val localCities = savedResults
+        .map { it.city }
+        .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+        .distinct()
+        .sorted()
+    val localOrganizations = savedResults
+        .map { it.isp }
+        .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+        .distinct()
+        .sorted()
+
+    val regionOptions = (suggestedCities + localCities).distinct()
+    val organizationOptions = (suggestedOrganizations + localOrganizations).distinct()
 
     // Filter results based on criteria
+    val pingLimit = maxPingFilterText.toLongOrNull()
+    val uploadLimit = maxUploadFilterText.toDoubleOrNull()
+    val downloadLimit = maxDownloadFilterText.toDoubleOrNull()
     val filteredResults = savedResults.filter { ip ->
         val regionMatch = selectedRegion.isEmpty() || ip.city == selectedRegion
         val orgMatch = selectedOrganization.isEmpty() || ip.isp == selectedOrganization
-        val pingMatch = maxPingFilterText.isBlank() || ip.ping <= maxPingFilterText.toLongOrNull() ?: Long.MAX_VALUE
-        val uploadMatch = maxUploadFilterText.isBlank() || ip.uploadSpeed <= maxUploadFilterText.toDoubleOrNull() ?: Double.MAX_VALUE
-        val downloadMatch = maxDownloadFilterText.isBlank() || ip.downloadSpeed <= maxDownloadFilterText.toDoubleOrNull() ?: Double.MAX_VALUE
+        val pingMatch = pingLimit == null || ip.ping <= pingLimit
+        val uploadMatch = uploadLimit == null || ip.uploadSpeed <= uploadLimit
+        val downloadMatch = downloadLimit == null || ip.downloadSpeed <= downloadLimit
         regionMatch && orgMatch && pingMatch && uploadMatch && downloadMatch
-    }.sortedBy { 
+    }.sortedBy {
         if (sortByPing) it.ping.toDouble() else -it.downloadSpeed
     }
 
@@ -771,19 +823,19 @@ private fun GeoIPDetectionTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    SuggestionDropdown(
+                        label = "Region / City",
                         value = selectedRegion,
-                        onValueChange = { selectedRegion = it },
-                        label = { Text("Region / City") },
+                        options = regionOptions,
                         modifier = Modifier.weight(1f),
-                        singleLine = true
+                        onValueChange = { selectedRegion = it }
                     )
-                    OutlinedTextField(
+                    SuggestionDropdown(
+                        label = "Organization / ISP",
                         value = selectedOrganization,
-                        onValueChange = { selectedOrganization = it },
-                        label = { Text("Organization / ISP") },
+                        options = organizationOptions,
                         modifier = Modifier.weight(1f),
-                        singleLine = true
+                        onValueChange = { selectedOrganization = it }
                     )
                 }
 
@@ -883,6 +935,57 @@ private fun GeoIPDetectionTab(
                 items(filteredResults, key = { it.ip }) { res ->
                     GeoIPResultCard(res = res, onCopy = { onCopyIp(res.ip) })
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SuggestionDropdown(
+    label: String,
+    value: String,
+    options: List<String>,
+    modifier: Modifier = Modifier,
+    onValueChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            readOnly = true,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier
+                .menuAnchor()
+                .fillMaxWidth()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Any") },
+                onClick = {
+                    onValueChange("")
+                    expanded = false
+                }
+            )
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        onValueChange(option)
+                        expanded = false
+                    }
+                )
             }
         }
     }

@@ -15,10 +15,10 @@ enum class IpScanMode(val label: String) {
     BOTH("Both")
 }
 
-enum class ScanStrategy(val label: String) {
-    RANDOM_SAMPLE("Random Sample"),
-    FULL_IPV4_ENUM("Full IPv4 Enumeration"),
-    BALANCED_SAMPLE("Balanced Sample per Range")
+enum class ScanStrategy(val label: String, val shortLabel: String) {
+    RANDOM_SAMPLE("Random Sample", "Random"),
+    FULL_IPV4_ENUM("Full IPv4 Enumeration", "Full"),
+    BALANCED_SAMPLE("Balanced Sample per Range", "Balanced")
 }
 
 object IPRepository {
@@ -141,7 +141,7 @@ object IPRepository {
 
         return try {
             if (!trimmed.contains("/")) {
-                listOf(InetAddress.getByName(trimmed).hostAddress)
+                listOf(InetAddress.getByName(trimmed).hostAddress ?: trimmed)
             } else {
                 val parts = trimmed.split("/", limit = 2)
                 val baseAddr = InetAddress.getByName(parts[0])
@@ -172,7 +172,7 @@ object IPRepository {
                             ((targetInt ushr 8) and 0xFF).toByte(),
                             (targetInt and 0xFF).toByte()
                         )
-                        InetAddress.getByAddress(outBytes).hostAddress
+                        InetAddress.getByAddress(outBytes).hostAddress ?: ""
                     }
                 } else {
                     emptyList()

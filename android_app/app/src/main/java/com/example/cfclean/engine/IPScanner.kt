@@ -34,11 +34,11 @@ data class ScanConfig(
     val maxIp: Int = 20,
     val concurrency: Int = 24,
     val port: Int = 443,
-    val maxPing: Long = 500,
+    val maxPing: Long = 200,
     val maxJitter: Long = 100,
-    val maxLatency: Long = 1000,
+    val maxLatency: Long = 500,
     val minUploadSpeed: Double = 0.2,
-    val minDownloadSpeed: Double = 3.0,
+    val minDownloadSpeed: Double = 2.0,
     val testSizeKb: Int = 1024,
     val enablePing: Boolean = true,
     val enableJitter: Boolean = true,
@@ -216,6 +216,50 @@ class IPScanner(
         )
 
         validResults
+    }
+
+    /**
+     * Re-tests a single saved IP and returns an updated result.
+     * Used by the "Fast Test" action on the Saved IPs tab. Unlike [scanIPs]
+     * this never rejects an IP, it just refreshes its last measurements.
+     */
+    suspend fun fastTestIp(
+        ip: String,
+        city: String = "Unknown",
+        isp: String = "Unknown"
+    ): IPResult = withContext(Dispatchers.IO) {
+        val ping = if (config.enablePing) {
+            testTcpPing(ip, config.port, config.maxPing)
+        } else {
+            -1L
+        }
+        val (latency, jitter) = if (config.enableJitter) {
+            testLatencyAndJitter(ip, config.maxLatency)
+        } else {
+            Pair(-1L, -1L)
+        }
+        val upload = if (config.enableUpload) {
+            testUploadSpeed(ip, config.testSizeKb, config.minUploadSpeed)
+        } else {
+            0.0
+        }
+        val download = if (config.enableDownload) {
+            testDownloadSpeed(ip, config.testSizeKb, config.minDownloadSpeed)
+        } else {
+            0.0
+        }
+
+        IPResult(
+            ip = ip,
+            ping = ping,
+            jitter = jitter,
+            latency = latency,
+            uploadSpeed = upload,
+            downloadSpeed = download,
+            timestamp = System.currentTimeMillis(),
+            city = city,
+            isp = isp
+        )
     }
 
     private fun createPinnedClient(ip: String, timeoutMs: Long): OkHttpClient {
