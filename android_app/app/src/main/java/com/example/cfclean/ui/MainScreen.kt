@@ -1,6 +1,7 @@
 package com.example.cfclean.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,7 +46,17 @@ fun MainScreen(
     suggestedOrganizations: List<String>,
     defaultCity: String,
     defaultOrganization: String,
+    serverResults: List<IPResult>,
+    serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    isLoadingServerResults: Boolean,
+    searchMaxPing: String,
+    searchMaxJitter: String,
+    searchMaxLatency: String,
+    searchMinUpload: String,
+    searchMinDownload: String,
+    onUpdateSearchDefaults: (String, String, String, String, String, String) -> Unit,
     onRefreshSuggestions: () -> Unit,
+    onRefreshServerResults: () -> Unit,
     isFastTesting: Boolean,
     onStartScan: (ScanConfig) -> Unit,
     onStopScan: () -> Unit,
@@ -64,6 +75,8 @@ fun MainScreen(
     LaunchedEffect(selectedTab) {
         if (selectedTab == 2) onRefreshSuggestions()
     }
+
+    var showProxyDialog by remember { mutableStateOf(false) }
 
     // Scanner settings state
     var ipMode by remember { mutableStateOf(IpScanMode.IPV4) }
@@ -203,6 +216,9 @@ fun MainScreen(
                     savedResults = savedResults,
                     isFastTesting = isFastTesting,
                     onFastTest = onFastTest,
+                    onApplyAverages = { ping, jitter, latency, upload, download ->
+                        onUpdateSearchDefaults(ping, jitter, latency, upload, download, "saved")
+                    },
                     onCopyIp = onCopyIp,
                     onCopyAll = onCopyAllSaved,
                     onExportTxt = onExportTxt,
@@ -213,15 +229,34 @@ fun MainScreen(
                 )
             } else {
                 GeoIPDetectionTab(
-                    savedResults = savedResults,
+                    serverResults = serverResults,
+                    serverAverages = serverAverages,
+                    isLoadingServerResults = isLoadingServerResults,
                     suggestedCities = suggestedCities,
                     suggestedOrganizations = suggestedOrganizations,
                     defaultCity = defaultCity,
                     defaultOrganization = defaultOrganization,
-                    onCopyIp = onCopyIp
+                    searchMaxPing = searchMaxPing,
+                    searchMaxJitter = searchMaxJitter,
+                    searchMaxLatency = searchMaxLatency,
+                    searchMinUpload = searchMinUpload,
+                    searchMinDownload = searchMinDownload,
+                    onRefreshServerResults = onRefreshServerResults,
+                    onApplyServerAverages = { ping, jitter, latency, upload, download ->
+                        onUpdateSearchDefaults(ping, jitter, latency, upload, download, "server")
+                    },
+                    onCopyIp = onCopyIp,
+                    onOpenProxyDialog = { showProxyDialog = true }
                 )
             }
         }
+    }
+
+    if (showProxyDialog) {
+        ProxyDeploymentDialog(
+            bestIp = serverResults.firstOrNull() ?: savedResults.firstOrNull(),
+            onDismiss = { showProxyDialog = false }
+        )
     }
 
     if (showCfDialog) {
@@ -634,6 +669,7 @@ private fun SavedIpsTab(
     savedResults: List<IPResult>,
     isFastTesting: Boolean,
     onFastTest: () -> Unit,
+    onApplyAverages: (String, String, String, String, String) -> Unit,
     onCopyIp: (String) -> Unit,
     onCopyAll: () -> Unit,
     onExportTxt: () -> Unit,
@@ -653,9 +689,36 @@ private fun SavedIpsTab(
         }
 
         if (savedStats != null) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val jitters = savedResults.map { it.jitter.toDouble() }.filter { it > 0 }
+                        val latencies = savedResults.map { it.latency.toDouble() }.filter { it > 0 }
+                        val avgJitter = if (jitters.isNotEmpty()) jitters.average().toLong() else 100L
+                        val avgLatency = if (latencies.isNotEmpty()) latencies.average().toLong() else 500L
+                        onApplyAverages(
+                            savedStats.avgPing.toInt().coerceAtLeast(1).toString(),
+                            avgJitter.coerceAtLeast(1L).toString(),
+                            avgLatency.coerceAtLeast(1L).toString(),
+                            DecimalFormat("0.00").format(savedStats.avgUpload),
+                            DecimalFormat("0.00").format(savedStats.avgDownload)
+                        )
+                    }
+            ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("All-Time Statistics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("All-Time Statistics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Tap to use avg as search defaults",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatBox(title = "Avg Ping", value = "${savedStats.avgPing.toInt()} ms")
                         StatBox(title = "Max Ping", value = "${savedStats.maxPing} ms")
@@ -764,32 +827,47 @@ private fun SavedIpsTab(
 // NEW: Third Tab - GeoIP Best Results Analysis
 @Composable
 private fun GeoIPDetectionTab(
-    savedResults: List<IPResult>,
+    serverResults: List<IPResult>,
+    serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    isLoadingServerResults: Boolean,
     suggestedCities: List<String>,
     suggestedOrganizations: List<String>,
     defaultCity: String,
     defaultOrganization: String,
-    onCopyIp: (String) -> Unit
+    searchMaxPing: String,
+    searchMaxJitter: String,
+    searchMaxLatency: String,
+    searchMinUpload: String,
+    searchMinDownload: String,
+    onRefreshServerResults: () -> Unit,
+    onApplyServerAverages: (String, String, String, String, String) -> Unit,
+    onCopyIp: (String) -> Unit,
+    onOpenProxyDialog: () -> Unit
 ) {
-    // Filter state. Text thresholds default to the recommended search values:
-    // ping 200, jitter 100, latency 500, upload 0.2, download 2.
+    // Always fetch fresh results from the server when opening this tab.
+    LaunchedEffect(Unit) {
+        onRefreshServerResults()
+    }
+
+    // Filter state. Text thresholds default to searchMaxPing/etc., which can be
+    // updated from Saved IPs averages or Server averages.
     var selectedRegion by remember(defaultCity) { mutableStateOf(defaultCity) }
     var selectedOrganization by remember(defaultOrganization) { mutableStateOf(defaultOrganization) }
-    var maxPingFilterText by remember { mutableStateOf("200") }
-    var maxJitterFilterText by remember { mutableStateOf("100") }
-    var maxLatencyFilterText by remember { mutableStateOf("500") }
-    var minUploadFilterText by remember { mutableStateOf("0.2") }
-    var minDownloadFilterText by remember { mutableStateOf("2.0") }
+    var maxPingFilterText by remember(searchMaxPing) { mutableStateOf(searchMaxPing) }
+    var maxJitterFilterText by remember(searchMaxJitter) { mutableStateOf(searchMaxJitter) }
+    var maxLatencyFilterText by remember(searchMaxLatency) { mutableStateOf(searchMaxLatency) }
+    var minUploadFilterText by remember(searchMinUpload) { mutableStateOf(searchMinUpload) }
+    var minDownloadFilterText by remember(searchMinDownload) { mutableStateOf(searchMinDownload) }
     var sortByPing by remember { mutableStateOf(true) }
 
     // Suggestions from the Worker (top 5 by usage, then alphabetic) plus any
-    // values present in the currently saved results so the list is never empty.
-    val localCities = savedResults
+    // values present in the server results so the list is never empty.
+    val localCities = serverResults
         .map { it.city }
         .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
         .distinct()
         .sorted()
-    val localOrganizations = savedResults
+    val localOrganizations = serverResults
         .map { it.isp }
         .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
         .distinct()
@@ -809,7 +887,7 @@ private fun GeoIPDetectionTab(
     val latencyLimit = maxLatencyFilterText.toLongOrNull()
     val uploadLimit = minUploadFilterText.toDoubleOrNull()
     val downloadLimit = minDownloadFilterText.toDoubleOrNull()
-    val filteredResults = savedResults.filter { ip ->
+    val filteredResults = serverResults.filter { ip ->
         val regionMatch = selectedRegion.isEmpty() || ip.city == selectedRegion
         val orgMatch = selectedOrganization.isEmpty() || ip.isp == selectedOrganization
         val pingMatch = pingLimit == null || ip.ping <= 0 || ip.ping <= pingLimit
@@ -938,15 +1016,54 @@ private fun GeoIPDetectionTab(
                     }
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onOpenProxyDialog,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("⚡ Deploy BPB Proxy & Create VLESS Config")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onRefreshServerResults,
+                        enabled = !isLoadingServerResults
+                    ) {
+                        Text(if (isLoadingServerResults) "Fetching..." else "Refresh Server")
+                    }
+                    if (serverAverages != null && serverAverages.avgPing > 0) {
+                        TextButton(
+                            onClick = {
+                                onApplyServerAverages(
+                                    serverAverages.avgPing.coerceAtLeast(1L).toString(),
+                                    serverAverages.avgJitter.coerceAtLeast(1L).toString(),
+                                    serverAverages.avgLatency.coerceAtLeast(1L).toString(),
+                                    DecimalFormat("0.00").format(serverAverages.avgUpload),
+                                    DecimalFormat("0.00").format(serverAverages.avgDownload)
+                                )
+                            }
+                        ) {
+                            Text("Load Server Avg")
+                        }
+                    }
                     TextButton(onClick = {
                         selectedRegion = defaultCity
                         selectedOrganization = defaultOrganization
-                        maxPingFilterText = "200"
-                        maxJitterFilterText = "100"
-                        maxLatencyFilterText = "500"
-                        minUploadFilterText = "0.2"
-                        minDownloadFilterText = "2.0"
+                        maxPingFilterText = searchMaxPing
+                        maxJitterFilterText = searchMaxJitter
+                        maxLatencyFilterText = searchMaxLatency
+                        minUploadFilterText = searchMinUpload
+                        minDownloadFilterText = searchMinDownload
                     }) {
                         Text("Reset Filters")
                     }

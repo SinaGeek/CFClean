@@ -116,6 +116,83 @@ object CloudflareDataReporter {
         }
     }
 
+    data class ServerAverages(
+        val avgPing: Long = 0L,
+        val avgJitter: Long = 0L,
+        val avgLatency: Long = 0L,
+        val avgUpload: Double = 0.0,
+        val avgDownload: Double = 0.0
+    )
+
+    data class ServerResultsResponse(
+        val results: List<IPResult> = emptyList(),
+        val averages: ServerAverages? = null
+    )
+
+    /**
+     * Fetches community-reported IP results and their averages from the Worker.
+     * Always queries the server directly.
+     */
+    suspend fun fetchServerResults(
+        city: String = "",
+        isp: String = "",
+        limit: Int = 100
+    ): ServerResultsResponse = withContext(Dispatchers.IO) {
+        try {
+            val urlBuilder = StringBuilder("$WORKER_BASE/results?limit=${limit.coerceIn(1, 200)}")
+            if (city.isNotBlank()) {
+                urlBuilder.append("&city=").append(java.net.URLEncoder.encode(city, "UTF-8"))
+            }
+            if (isp.isNotBlank()) {
+                urlBuilder.append("&isp=").append(java.net.URLEncoder.encode(isp, "UTF-8"))
+            }
+
+            val request = Request.Builder()
+                .url(urlBuilder.toString())
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext ServerResultsResponse()
+                val body = JSONObject(response.body?.string() ?: "{}")
+                val arr = body.optJSONArray("results") ?: org.json.JSONArray()
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val ip = obj.optString("ip", "").trim()
+                        if (ip.isEmpty()) continue
+                        add(
+                            IPResult(
+                                ip = ip,
+                                city = obj.optString("city", "Unknown"),
+                                isp = obj.optString("isp", "Unknown"),
+                                ping = obj.optLong("ping", 0L),
+                                jitter = obj.optLong("jitter", 0L),
+                                latency = obj.optLong("latency", 0L),
+                                uploadSpeed = obj.optDouble("upload_speed", 0.0),
+                                downloadSpeed = obj.optDouble("download_speed", 0.0)
+                            )
+                        )
+                    }
+                }
+                val avgObj = body.optJSONObject("averages")
+                val averages = if (avgObj != null) {
+                    ServerAverages(
+                        avgPing = avgObj.optLong("avg_ping", 0L),
+                        avgJitter = avgObj.optLong("avg_jitter", 0L),
+                        avgLatency = avgObj.optLong("avg_latency", 0L),
+                        avgUpload = avgObj.optDouble("avg_upload", 0.0),
+                        avgDownload = avgObj.optDouble("avg_download", 0.0)
+                    )
+                } else null
+
+                ServerResultsResponse(results = list, averages = averages)
+            }
+        } catch (_: Exception) {
+            ServerResultsResponse()
+        }
+    }
+
     /**
      * Fetches the most used cities from the Worker (sorted by usage, then alphabetically).
      * Returns an empty list when the Worker is unreachable or not deployed yet.

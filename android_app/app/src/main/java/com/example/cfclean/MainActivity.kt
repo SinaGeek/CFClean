@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -51,6 +52,14 @@ class MainActivity : ComponentActivity() {
             var suggestedOrganizations by remember { mutableStateOf<List<String>>(emptyList()) }
             var myCity by remember { mutableStateOf("") }
             var myOrganization by remember { mutableStateOf("") }
+            var serverResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
+            var serverAverages by remember { mutableStateOf<CloudflareDataReporter.ServerAverages?>(null) }
+            var isLoadingServerResults by remember { mutableStateOf(false) }
+            var searchMaxPing by remember { mutableStateOf("200") }
+            var searchMaxJitter by remember { mutableStateOf("100") }
+            var searchMaxLatency by remember { mutableStateOf("500") }
+            var searchMinUpload by remember { mutableStateOf("0.2") }
+            var searchMinDownload by remember { mutableStateOf("2.0") }
             var isFastTesting by remember { mutableStateOf(false) }
 
             fun refreshSuggestions() {
@@ -59,6 +68,16 @@ class MainActivity : ComponentActivity() {
                     val organizations = CloudflareDataReporter.fetchTopOrganizations(5)
                     suggestedCities = cities
                     suggestedOrganizations = organizations
+                }
+            }
+
+            fun refreshServerResults() {
+                lifecycleScope.launch {
+                    isLoadingServerResults = true
+                    val response = CloudflareDataReporter.fetchServerResults(limit = 100)
+                    serverResults = response.results
+                    serverAverages = response.averages
+                    isLoadingServerResults = false
                 }
             }
 
@@ -121,7 +140,28 @@ class MainActivity : ComponentActivity() {
                     suggestedOrganizations = suggestedOrganizations,
                     defaultCity = myCity,
                     defaultOrganization = myOrganization,
+                    serverResults = serverResults,
+                    serverAverages = serverAverages,
+                    isLoadingServerResults = isLoadingServerResults,
+                    searchMaxPing = searchMaxPing,
+                    searchMaxJitter = searchMaxJitter,
+                    searchMaxLatency = searchMaxLatency,
+                    searchMinUpload = searchMinUpload,
+                    searchMinDownload = searchMinDownload,
+                    onUpdateSearchDefaults = { ping, jitter, latency, upload, download, sourceLabel ->
+                        searchMaxPing = ping
+                        searchMaxJitter = jitter
+                        searchMaxLatency = latency
+                        searchMinUpload = upload
+                        searchMinDownload = download
+                        Toast.makeText(
+                            applicationContext,
+                            "Loaded $sourceLabel averages as search defaults (Ping ≤ $ping, Jitter ≤ $jitter, Latency ≤ $latency, Up ≥ $upload, Down ≥ $download)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
                     onRefreshSuggestions = { refreshSuggestions() },
+                    onRefreshServerResults = { refreshServerResults() },
                     isFastTesting = isFastTesting,
                     onStartScan = { config ->
                         if (!isScanning) {
