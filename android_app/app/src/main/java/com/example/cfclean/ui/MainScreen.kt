@@ -43,6 +43,8 @@ fun MainScreen(
     scanStats: ScanStats?,
     suggestedCities: List<String>,
     suggestedOrganizations: List<String>,
+    defaultCity: String,
+    defaultOrganization: String,
     onRefreshSuggestions: () -> Unit,
     isFastTesting: Boolean,
     onStartScan: (ScanConfig) -> Unit,
@@ -214,6 +216,8 @@ fun MainScreen(
                     savedResults = savedResults,
                     suggestedCities = suggestedCities,
                     suggestedOrganizations = suggestedOrganizations,
+                    defaultCity = defaultCity,
+                    defaultOrganization = defaultOrganization,
                     onCopyIp = onCopyIp
                 )
             }
@@ -295,14 +299,15 @@ private fun ScannerTab(
                     Text("IP Version", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IpScanMode.values().forEach { mode ->
                             FilterChip(
                                 selected = ipMode == mode,
                                 onClick = { if (!isScanning) onIpModeChange(mode) },
-                                label = { Text(mode.label) },
-                                enabled = !isScanning
+                                label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                                enabled = !isScanning,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -316,14 +321,15 @@ private fun ScannerTab(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ScanStrategy.values().forEach { mode ->
                             FilterChip(
                                 selected = scanStrategy == mode,
                                 onClick = { if (!isScanning) onScanStrategyChange(mode) },
-                                label = { Text(mode.shortLabel) },
-                                enabled = !isScanning
+                                label = { Text(mode.shortLabel, maxLines = 1, softWrap = false) },
+                                enabled = !isScanning,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -761,14 +767,19 @@ private fun GeoIPDetectionTab(
     savedResults: List<IPResult>,
     suggestedCities: List<String>,
     suggestedOrganizations: List<String>,
+    defaultCity: String,
+    defaultOrganization: String,
     onCopyIp: (String) -> Unit
 ) {
-    // Filter state
-    var selectedRegion by remember { mutableStateOf("") }
-    var selectedOrganization by remember { mutableStateOf("") }
-    var maxPingFilterText by remember { mutableStateOf("") }
-    var maxUploadFilterText by remember { mutableStateOf("") }
-    var maxDownloadFilterText by remember { mutableStateOf("") }
+    // Filter state. Text thresholds default to the recommended search values:
+    // ping 200, jitter 100, latency 500, upload 0.2, download 2.
+    var selectedRegion by remember(defaultCity) { mutableStateOf(defaultCity) }
+    var selectedOrganization by remember(defaultOrganization) { mutableStateOf(defaultOrganization) }
+    var maxPingFilterText by remember { mutableStateOf("200") }
+    var maxJitterFilterText by remember { mutableStateOf("100") }
+    var maxLatencyFilterText by remember { mutableStateOf("500") }
+    var minUploadFilterText by remember { mutableStateOf("0.2") }
+    var minDownloadFilterText by remember { mutableStateOf("2.0") }
     var sortByPing by remember { mutableStateOf(true) }
 
     // Suggestions from the Worker (top 5 by usage, then alphabetic) plus any
@@ -784,20 +795,29 @@ private fun GeoIPDetectionTab(
         .distinct()
         .sorted()
 
-    val regionOptions = (suggestedCities + localCities).distinct()
-    val organizationOptions = (suggestedOrganizations + localOrganizations).distinct()
+    val regionOptions = (suggestedCities + localCities + listOf(defaultCity))
+        .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+        .distinct()
+    val organizationOptions = (suggestedOrganizations + localOrganizations + listOf(defaultOrganization))
+        .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+        .distinct()
 
-    // Filter results based on criteria
+    // Filter results based on criteria:
+    // ping/jitter/latency are upper bounds, upload/download are lower bounds.
     val pingLimit = maxPingFilterText.toLongOrNull()
-    val uploadLimit = maxUploadFilterText.toDoubleOrNull()
-    val downloadLimit = maxDownloadFilterText.toDoubleOrNull()
+    val jitterLimit = maxJitterFilterText.toLongOrNull()
+    val latencyLimit = maxLatencyFilterText.toLongOrNull()
+    val uploadLimit = minUploadFilterText.toDoubleOrNull()
+    val downloadLimit = minDownloadFilterText.toDoubleOrNull()
     val filteredResults = savedResults.filter { ip ->
         val regionMatch = selectedRegion.isEmpty() || ip.city == selectedRegion
         val orgMatch = selectedOrganization.isEmpty() || ip.isp == selectedOrganization
-        val pingMatch = pingLimit == null || ip.ping <= pingLimit
-        val uploadMatch = uploadLimit == null || ip.uploadSpeed <= uploadLimit
-        val downloadMatch = downloadLimit == null || ip.downloadSpeed <= downloadLimit
-        regionMatch && orgMatch && pingMatch && uploadMatch && downloadMatch
+        val pingMatch = pingLimit == null || ip.ping <= 0 || ip.ping <= pingLimit
+        val jitterMatch = jitterLimit == null || ip.jitter <= 0 || ip.jitter <= jitterLimit
+        val latencyMatch = latencyLimit == null || ip.latency <= 0 || ip.latency <= latencyLimit
+        val uploadMatch = uploadLimit == null || ip.uploadSpeed <= 0 || ip.uploadSpeed >= uploadLimit
+        val downloadMatch = downloadLimit == null || ip.downloadSpeed <= 0 || ip.downloadSpeed >= downloadLimit
+        regionMatch && orgMatch && pingMatch && jitterMatch && latencyMatch && uploadMatch && downloadMatch
     }.sortedBy {
         if (sortByPing) it.ping.toDouble() else -it.downloadSpeed
     }
@@ -816,7 +836,7 @@ private fun GeoIPDetectionTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Filter controls - simple text fields instead of dropdowns for compatibility
+        // Filter controls: dropdown suggestions plus performance thresholds
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -846,23 +866,45 @@ private fun GeoIPDetectionTab(
                     OutlinedTextField(
                         value = maxPingFilterText,
                         onValueChange = { maxPingFilterText = it },
-                        label = { Text("Max Ping (ms)") },
+                        label = { Text("Max Ping") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         singleLine = true
                     )
                     OutlinedTextField(
-                        value = maxUploadFilterText,
-                        onValueChange = { maxUploadFilterText = it },
-                        label = { Text("Max Upload (Mbps)") },
+                        value = maxJitterFilterText,
+                        onValueChange = { maxJitterFilterText = it },
+                        label = { Text("Max Jitter") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = maxLatencyFilterText,
+                        onValueChange = { maxLatencyFilterText = it },
+                        label = { Text("Max Latency") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = minUploadFilterText,
+                        onValueChange = { minUploadFilterText = it },
+                        label = { Text("Min Upload") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                         singleLine = true
                     )
                     OutlinedTextField(
-                        value = maxDownloadFilterText,
-                        onValueChange = { maxDownloadFilterText = it },
-                        label = { Text("Max Download (Mbps)") },
+                        value = minDownloadFilterText,
+                        onValueChange = { minDownloadFilterText = it },
+                        label = { Text("Min Download") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                         singleLine = true
@@ -898,13 +940,15 @@ private fun GeoIPDetectionTab(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = {
-                        selectedRegion = ""
-                        selectedOrganization = ""
-                        maxPingFilterText = ""
-                        maxUploadFilterText = ""
-                        maxDownloadFilterText = ""
+                        selectedRegion = defaultCity
+                        selectedOrganization = defaultOrganization
+                        maxPingFilterText = "200"
+                        maxJitterFilterText = "100"
+                        maxLatencyFilterText = "500"
+                        minUploadFilterText = "0.2"
+                        minDownloadFilterText = "2.0"
                     }) {
-                        Text("Clear Filters")
+                        Text("Reset Filters")
                     }
                 }
             }
@@ -985,6 +1029,19 @@ private fun SuggestionDropdown(
                         onValueChange(option)
                         expanded = false
                     }
+                )
+            }
+            if (options.isEmpty()) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "No options available yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = {},
+                    enabled = false
                 )
             }
         }

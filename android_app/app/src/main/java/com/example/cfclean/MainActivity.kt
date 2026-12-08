@@ -21,6 +21,7 @@ import com.example.cfclean.engine.CloudflareDataReporter
 import com.example.cfclean.engine.CloudflareDataReporter.ScanStats
 import com.example.cfclean.engine.CloudflareDataReporter.calculateStats
 import com.example.cfclean.engine.CloudflareDnsUpdater
+import com.example.cfclean.engine.GeoIpService
 import com.example.cfclean.engine.IPResult
 import com.example.cfclean.engine.IPScanner
 import com.example.cfclean.engine.ScanConfig
@@ -48,6 +49,8 @@ class MainActivity : ComponentActivity() {
             var scanStats by remember { mutableStateOf<ScanStats?>(null) }
             var suggestedCities by remember { mutableStateOf<List<String>>(emptyList()) }
             var suggestedOrganizations by remember { mutableStateOf<List<String>>(emptyList()) }
+            var myCity by remember { mutableStateOf("") }
+            var myOrganization by remember { mutableStateOf("") }
             var isFastTesting by remember { mutableStateOf(false) }
 
             fun refreshSuggestions() {
@@ -64,6 +67,9 @@ class MainActivity : ComponentActivity() {
                     SavedIpsStorage.loadAll(applicationContext)
                 }
                 refreshSuggestions()
+                val ownInfo = GeoIpService.getOwnInfo()
+                myCity = ownInfo.first
+                myOrganization = ownInfo.second
             }
 
             val exportTxtLauncher = rememberLauncherForActivityResult(
@@ -113,6 +119,8 @@ class MainActivity : ComponentActivity() {
                     scanStats = scanStats,
                     suggestedCities = suggestedCities,
                     suggestedOrganizations = suggestedOrganizations,
+                    defaultCity = myCity,
+                    defaultOrganization = myOrganization,
                     onRefreshSuggestions = { refreshSuggestions() },
                     isFastTesting = isFastTesting,
                     onStartScan = { config ->
