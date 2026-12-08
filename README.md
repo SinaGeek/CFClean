@@ -135,7 +135,6 @@ android_app/
   app/src/main/res/            Icons, themes, strings
 .github/workflows/build-apk.yml  CI build + release
 ipv4.txt / ipv6.txt            Cloudflare IP ranges
-bpb_worker_template.js         Worker template used by in-app deployment
 ```
 
 Note: the old Python scanner (`start.py` + `requirements.txt`) has been removed; the

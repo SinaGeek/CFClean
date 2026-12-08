@@ -16,3 +16,8 @@ android_app/build.log
 wrangler.toml
 worker.js
 schema.sql
+
+# Local-only notes and templates
+answers.md
+NATIVE_VPN_PLAN.md
+bpb_worker_template.js
