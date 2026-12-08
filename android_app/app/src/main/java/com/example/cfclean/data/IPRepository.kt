@@ -15,6 +15,12 @@ enum class IpScanMode(val label: String) {
     BOTH("Both")
 }
 
+enum class ScanStrategy(val label: String) {
+    RANDOM_SAMPLE("Random Sample"),
+    FULL_IPV4_ENUM("Full IPv4 Enumeration"),
+    BALANCED_SAMPLE("Balanced Sample per Range")
+}
+
 object IPRepository {
 
     fun loadIPv4Cidrs(context: Context): List<String> = loadCidrsFromAssets(context, "ipv4.txt")
@@ -61,36 +67,120 @@ object IPRepository {
     }
 
     /**
-     * Generates a diverse, shuffled list of candidate IP addresses sampled across matching CIDRs.
-     * Supports both IPv4 and IPv6 CIDRs of any prefix length without expanding huge IPv6 subnets into memory.
+     * Generates candidate IP addresses based on scan strategy.
+     * Supports random sampling, balanced per-range sampling, or full IPv4 enumeration.
      */
-    fun sampleCandidateIps(
+    fun generateCandidateIps(
         cidrs: List<String>,
-        maxCandidates: Int = 2000,
+        strategy: ScanStrategy = ScanStrategy.BALANCED_SAMPLE,
+        maxCandidates: Int = 50000,
+        ipsPerCidr: Int = 5,
         random: Random = Random.Default
     ): List<String> {
-        if (cidrs.isEmpty() || maxCandidates <= 0) return emptyList()
+        if (cidrs.isEmpty()) return emptyList()
 
-        val shuffledCidrs = cidrs.shuffled(random)
-        val result = LinkedHashSet<String>()
-        val passes = if (shuffledCidrs.size < maxCandidates) {
-            (maxCandidates / shuffledCidrs.size) + 2
-        } else {
-            1
+        return when (strategy) {
+            ScanStrategy.FULL_IPV4_ENUM -> {
+                // Expand all /24 IPv4 CIDRs fully - can generate millions of IPs
+                val allIps = mutableListOf<String>()
+                for (cidr in cidrs) {
+                    val expanded = expandCidrFully(cidr)
+                    allIps.addAll(expanded)
+                    if (allIps.size >= maxCandidates) break
+                }
+                allIps.take(maxCandidates).shuffled(random)
+            }
+
+            ScanStrategy.BALANCED_SAMPLE -> {
+                // Sample ipsPerCidr from each CIDR for balanced coverage
+                val shuffledCidrs = cidrs.shuffled(random)
+                val result = LinkedHashSet<String>()
+                for (cidr in shuffledCidrs) {
+                    for (i in 0 until ipsPerCidr) {
+                        if (result.size >= maxCandidates) break
+                        val ip = sampleOneIpFromCidr(cidr, random)
+                        if (ip != null) result.add(ip)
+                    }
+                    if (result.size >= maxCandidates) break
+                }
+                result.toList().shuffled(random)
+            }
+
+            ScanStrategy.RANDOM_SAMPLE -> {
+                val shuffledCidrs = cidrs.shuffled(random)
+                val result = LinkedHashSet<String>()
+                val passes = if (shuffledCidrs.size < maxCandidates) {
+                    (maxCandidates / shuffledCidrs.size) + 2
+                } else {
+                    1
+                }
+
+                for (pass in 0 until passes) {
+                    for (cidr in shuffledCidrs) {
+                        if (result.size >= maxCandidates) break
+                        val sampled = sampleOneIpFromCidr(cidr, random)
+                        if (sampled != null) {
+                            result.add(sampled)
+                        }
+                    }
+                    if (result.size >= maxCandidates) break
+                }
+                result.toList().shuffled(random)
+            }
         }
+    }
 
-        for (pass in 0 until passes) {
-            for (cidr in shuffledCidrs) {
-                if (result.size >= maxCandidates) break
-                val sampled = sampleOneIpFromCidr(cidr, random)
-                if (sampled != null) {
-                    result.add(sampled)
+    /**
+     * Fully expands a CIDR block into individual IP addresses.
+     * For /24 IPv4, this yields 256 IPs per CIDR.
+     * Use with caution for large ranges.
+     */
+    fun expandCidrFully(cidr: String): List<String> {
+        val trimmed = cidr.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        return try {
+            if (!trimmed.contains("/")) {
+                listOf(InetAddress.getByName(trimmed).hostAddress)
+            } else {
+                val parts = trimmed.split("/", limit = 2)
+                val baseAddr = InetAddress.getByName(parts[0])
+                val prefixLen = parts[1].toIntOrNull() ?: return emptyList()
+
+                if (baseAddr is Inet4Address && prefixLen in 0..32) {
+                    val hostBits = 32 - prefixLen
+                    val rawBytes = baseAddr.address
+                    var baseInt = 0L
+                    for (b in rawBytes) {
+                        baseInt = (baseInt shl 8) or (b.toLong() and 0xFFL)
+                    }
+                    val mask = if (prefixLen == 0) 0L else (-1L shl hostBits) and 0xFFFFFFFFL
+                    val networkInt = baseInt and mask
+                    val totalHosts = 1L shl hostBits
+
+                    // Limit expansion to avoid memory issues on very large ranges
+                    if (totalHosts > 65536) {
+                        // Return sampled subset if range is too large
+                        return emptyList()
+                    }
+
+                    (0L until totalHosts).map { offset ->
+                        val targetInt = networkInt or offset
+                        val outBytes = byteArrayOf(
+                            ((targetInt ushr 24) and 0xFF).toByte(),
+                            ((targetInt ushr 16) and 0xFF).toByte(),
+                            ((targetInt ushr 8) and 0xFF).toByte(),
+                            (targetInt and 0xFF).toByte()
+                        )
+                        InetAddress.getByAddress(outBytes).hostAddress
+                    }
+                } else {
+                    emptyList()
                 }
             }
-            if (result.size >= maxCandidates) break
+        } catch (_: Exception) {
+            emptyList()
         }
-
-        return result.toList().shuffled(random)
     }
 
     fun sampleOneIpFromCidr(cidr: String, random: Random = Random.Default): String? {
@@ -124,7 +214,6 @@ object IPRepository {
                     val offset = if (totalHosts <= 2L) {
                         random.nextLong(totalHosts)
                     } else {
-                        // Avoid network (.0) and broadcast (.255) addresses
                         random.nextLong(1L, totalHosts - 1L)
                     }
 
@@ -150,7 +239,6 @@ object IPRepository {
                         .shiftLeft(hostBits)
                     val networkBig = baseBig.and(networkMask)
 
-                    // Generate random host bits (bounded to hostBits)
                     val randBytes = ByteArray((hostBits + 7) / 8)
                     random.nextBytes(randBytes)
                     val randBig = BigInteger(1, randBytes)

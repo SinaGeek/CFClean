@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
 import com.example.cfclean.data.IPRepository
 import com.example.cfclean.data.IpScanMode
+import com.example.cfclean.data.ScanStrategy
 import com.example.cfclean.data.SavedIpsStorage
 import com.example.cfclean.engine.*
 import com.example.cfclean.ui.MainScreen
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
             var liveResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
             var savedResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
             var statusMessage by remember { mutableStateOf<String?>(null) }
+            var scanStats by remember { mutableStateOf<ScanStats?>(null) }
 
             LaunchedEffect(Unit) {
                 savedResults = withContext(Dispatchers.IO) {
@@ -86,10 +88,14 @@ class MainActivity : ComponentActivity() {
                     savedResults = savedResults,
                     statusMessage = statusMessage,
                     onDismissStatus = { statusMessage = null },
+                    scanStats = scanStats,
                     onStartScan = { config ->
                         if (!isScanning) {
                             isScanning = true
                             liveResults = emptyList()
+                            savedResults = emptyList()
+                            scanStats = null
+                            SavedIpsStorage.clear(applicationContext)
                             progress = ScanProgress(
                                 targetValidCount = config.maxIp,
                                 phase = ScanPhase.PING_AND_JITTER,
@@ -110,6 +116,21 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onFinished = { finalCount, cancelled ->
                                     isScanning = false
+                                    scanStats = calculateStats(liveResults)
+
+                                    // Report results to Cloudflare D1 via Worker
+                                    if (liveResults.isNotEmpty() && !cancelled) {
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            val reportResult = CloudflareDataReporter.reportResults(
+                                                ips = liveResults,
+                                                stats = scanStats!!
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                statusMessage = "Reported to Cloudflare: $reportResult"
+                                            }
+                                        }
+                                    }
+
                                     if (cancelled) {
                                         progress = progress.copy(
                                             phase = ScanPhase.IDLE,
@@ -204,8 +225,27 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val filtered = IPRepository.filterCidrs(rawCidrs, config.ipInclude, config.ipExclude)
-                val targetPoolSize = (config.maxIp * 60).coerceIn(300, 4000)
-                val candidates = IPRepository.sampleCandidateIps(filtered, maxCandidates = targetPoolSize)
+
+                // Generate candidates based on strategy - supports millions of IPs
+                val candidates = when (config.scanStrategy) {
+                    ScanStrategy.FULL_IPV4_ENUM -> IPRepository.generateCandidateIps(
+                        cidrs = filtered,
+                        strategy = ScanStrategy.FULL_IPV4_ENUM,
+                        maxCandidates = 1000000, // Support up to 1M IPs
+                        ipsPerCidr = 1
+                    )
+                    ScanStrategy.BALANCED_SAMPLE -> IPRepository.generateCandidateIps(
+                        cidrs = filtered,
+                        strategy = ScanStrategy.BALANCED_SAMPLE,
+                        maxCandidates = 50000,
+                        ipsPerCidr = 10
+                    )
+                    ScanStrategy.RANDOM_SAMPLE -> IPRepository.generateCandidateIps(
+                        cidrs = filtered,
+                        strategy = ScanStrategy.RANDOM_SAMPLE,
+                        maxCandidates = 50000
+                    )
+                }
 
                 if (candidates.isEmpty()) {
                     withContext(Dispatchers.Main) {

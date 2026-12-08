@@ -1,6 +1,8 @@
 package com.example.cfclean.engine
 
 import com.example.cfclean.data.IpScanMode
+import com.example.cfclean.data.ScanStrategy
+import com.example.cfclean.data.IPRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,7 +25,9 @@ data class IPResult(
     val latency: Long = -1,
     val uploadSpeed: Double = 0.0,
     val downloadSpeed: Double = 0.0,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val city: String = "Unknown",
+    val isp: String = "Unknown"
 )
 
 data class ScanConfig(
@@ -41,6 +45,7 @@ data class ScanConfig(
     val enableUpload: Boolean = true,
     val enableDownload: Boolean = true,
     val ipMode: IpScanMode = IpScanMode.IPV4,
+    val scanStrategy: ScanStrategy = ScanStrategy.BALANCED_SAMPLE,
     val ipInclude: String = "",
     val ipExclude: String = ""
 )
@@ -156,7 +161,11 @@ class IPScanner(
                 currentCoroutineContext().ensureActive()
                 if (validResults.size >= targetMax) break
 
-                var updated = candidate
+                // GeoIP Enrichment after ping/jitter pass
+                val (city, isp) = GeoIpService.getIpInfo(candidate.ip)
+                val enrichedCandidate = candidate.copy(city = city, isp = isp)
+                
+                var updated = enrichedCandidate
 
                 if (config.enableUpload) {
                     onProgress(

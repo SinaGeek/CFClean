@@ -21,10 +21,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.cfclean.data.IpScanMode
+import com.example.cfclean.data.ScanStrategy
 import com.example.cfclean.engine.IPResult
 import com.example.cfclean.engine.ScanConfig
 import com.example.cfclean.engine.ScanPhase
 import com.example.cfclean.engine.ScanProgress
+import com.example.cfclean.engine.ScanStats
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -36,6 +38,7 @@ fun MainScreen(
     savedResults: List<IPResult>,
     statusMessage: String?,
     onDismissStatus: () -> Unit,
+    scanStats: ScanStats?,
     onStartScan: (ScanConfig) -> Unit,
     onStopScan: () -> Unit,
     onCopyIp: (String) -> Unit,
@@ -50,6 +53,7 @@ fun MainScreen(
 
     // Scanner settings state
     var ipMode by remember { mutableStateOf(IpScanMode.IPV4) }
+    var scanStrategy by remember { mutableStateOf(ScanStrategy.BALANCED_SAMPLE) }
     var enablePing by remember { mutableStateOf(true) }
     var enableJitter by remember { mutableStateOf(true) }
     var enableUpload by remember { mutableStateOf(true) }
@@ -82,7 +86,7 @@ fun MainScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("CFClean IP Scanner") },
+                title = { Text("Clean CF Scanner") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -112,9 +116,12 @@ fun MainScreen(
                 ScannerTab(
                     isScanning = isScanning,
                     progress = progress,
+                    scanStats = scanStats,
                     liveResults = liveResults,
                     ipMode = ipMode,
                     onIpModeChange = { ipMode = it },
+                    scanStrategy = scanStrategy,
+                    onScanStrategyChange = { scanStrategy = it },
                     enablePing = enablePing,
                     onEnablePingChange = { enablePing = it },
                     enableJitter = enableJitter,
@@ -163,6 +170,7 @@ fun MainScreen(
                             enableUpload = enableUpload,
                             enableDownload = enableDownload,
                             ipMode = ipMode,
+                            scanStrategy = scanStrategy,
                             ipInclude = ipInclude,
                             ipExclude = ipExclude
                         )
@@ -174,6 +182,7 @@ fun MainScreen(
             } else {
                 SavedIpsTab(
                     savedResults = savedResults,
+                    scanStats = scanStats,
                     onCopyIp = onCopyIp,
                     onCopyAll = onCopyAllSaved,
                     onExportTxt = onExportTxt,
@@ -203,9 +212,12 @@ fun MainScreen(
 private fun ScannerTab(
     isScanning: Boolean,
     progress: ScanProgress,
+    scanStats: ScanStats?,
     liveResults: List<IPResult>,
     ipMode: IpScanMode,
     onIpModeChange: (IpScanMode) -> Unit,
+    scanStrategy: ScanStrategy,
+    onScanStrategyChange: (ScanStrategy) -> Unit,
     enablePing: Boolean,
     onEnablePingChange: (Boolean) -> Unit,
     enableJitter: Boolean,
@@ -264,6 +276,27 @@ private fun ScannerTab(
                             FilterChip(
                                 selected = ipMode == mode,
                                 onClick = { if (!isScanning) onIpModeChange(mode) },
+                                label = { Text(mode.label) },
+                                enabled = !isScanning
+                            )
+                        }
+                    }
+
+                    Divider()
+
+                    Text(
+                        "Scan Strategy (Millions Support)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ScanStrategy.values().forEach { mode ->
+                            FilterChip(
+                                selected = scanStrategy == mode,
+                                onClick = { if (!isScanning) onScanStrategyChange(mode) },
                                 label = { Text(mode.label) },
                                 enabled = !isScanning
                             )
@@ -504,9 +537,43 @@ private fun ScannerTab(
             }
         }
 
+        // Statistics Report
+        if (scanStats != null && liveResults.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Scan Statistics Report", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox(title = "Avg Ping", value = "${scanStats.avgPing.toInt()} ms")
+                            StatBox(title = "Max Ping", value = "${scanStats.maxPing} ms")
+                            StatBox(title = "Min Ping", value = "${scanStats.minPing} ms")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox(title = "Avg Upload", value = "${scanStats.avgUpload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Max Upload", value = "${scanStats.maxUpload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Min Upload", value = "${scanStats.minUpload.toString(DecimalFormat("0.00"))} Mbps")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatBox(title = "Avg Download", value = "${scanStats.avgDownload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Max Download", value = "${scanStats.maxDownload.toString(DecimalFormat("0.00"))} Mbps")
+                            StatBox(title = "Min Download", value = "${scanStats.minDownload.toString(DecimalFormat("0.00"))} Mbps")
+                        }
+                    }
+                }
+            }
+        }
+
         items(liveResults, key = { it.ip }) { res ->
             IpResultCard(res = res, onCopy = { onCopyIp(res.ip) })
         }
+    }
+}
+
+@Composable
+private fun StatBox(title: String, value: String) {
+    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -534,6 +601,7 @@ private fun FeatureToggleRow(
 @Composable
 private fun SavedIpsTab(
     savedResults: List<IPResult>,
+    scanStats: ScanStats?,
     onCopyIp: (String) -> Unit,
     onCopyAll: () -> Unit,
     onExportTxt: () -> Unit,
@@ -548,6 +616,22 @@ private fun SavedIpsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (scanStats != null && savedResults.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("All-Time Statistics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatBox(title = "Avg Ping", value = "${scanStats.avgPing.toInt()} ms")
+                        StatBox(title = "Max Ping", value = "${scanStats.maxPing} ms")
+                        StatBox(title = "Avg Upload", value = "${scanStats.avgUpload.toString(DecimalFormat("0.00"))} Mbps")
+                        StatBox(title = "Max Upload", value = "${scanStats.maxUpload.toString(DecimalFormat("0.00"))} Mbps")
+                        StatBox(title = "Avg Download", value = "${scanStats.avgDownload.toString(DecimalFormat("0.00"))} Mbps")
+                        StatBox(title = "Max Download", value = "${scanStats.maxDownload.toString(DecimalFormat("0.00"))} Mbps")
+                    }
+                }
+            }
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = onCopyAll,
@@ -640,6 +724,11 @@ private fun IpResultCard(res: IPResult, onCopy: () -> Unit) {
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(res.ip, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "City: ${res.city} | ISP: ${res.isp}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text(
                     "Ping: ${if (res.ping >= 0) "${res.ping}ms" else "-"} | " +
                         "Jitter: ${if (res.jitter >= 0) "${res.jitter}ms" else "-"} | " +
