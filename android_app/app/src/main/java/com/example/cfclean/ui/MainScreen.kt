@@ -1,122 +1,726 @@
 package com.example.cfclean.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.cfclean.data.IpScanMode
 import com.example.cfclean.engine.IPResult
 import com.example.cfclean.engine.ScanConfig
+import com.example.cfclean.engine.ScanPhase
+import com.example.cfclean.engine.ScanProgress
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
-    onStartScan: (ScanConfig, Boolean) -> Unit,
     isScanning: Boolean,
-    progressText: String,
-    results: List<IPResult>
+    progress: ScanProgress,
+    liveResults: List<IPResult>,
+    savedResults: List<IPResult>,
+    statusMessage: String?,
+    onDismissStatus: () -> Unit,
+    onStartScan: (ScanConfig) -> Unit,
+    onStopScan: () -> Unit,
+    onCopyIp: (String) -> Unit,
+    onCopyAllSaved: () -> Unit,
+    onExportTxt: () -> Unit,
+    onExportCsv: () -> Unit,
+    onShareSaved: () -> Unit,
+    onClearSaved: () -> Unit,
+    onUploadCloudflare: (email: String, apiKey: String, zoneId: String, subdomain: String, deleteExisting: Boolean) -> Unit
 ) {
-    var maxIp by remember { mutableStateOf("50") }
-    var maxPing by remember { mutableStateOf("500") }
-    var maxJitter by remember { mutableStateOf("100") }
-    var minDownload by remember { mutableStateOf("3.0") }
-    var minUpload by remember { mutableStateOf("0.2") }
-    
+    var selectedTab by remember { mutableStateOf(0) }
+
+    // Scanner settings state
+    var ipMode by remember { mutableStateOf(IpScanMode.IPV4) }
     var enablePing by remember { mutableStateOf(true) }
-    var enableLatency by remember { mutableStateOf(true) }
+    var enableJitter by remember { mutableStateOf(true) }
     var enableUpload by remember { mutableStateOf(true) }
     var enableDownload by remember { mutableStateOf(true) }
-    var scanIPv6 by remember { mutableStateOf(false) }
+
+    var maxIpText by remember { mutableStateOf("20") }
+    var maxPingText by remember { mutableStateOf("500") }
+    var maxJitterText by remember { mutableStateOf("100") }
+    var maxLatencyText by remember { mutableStateOf("1000") }
+    var minUploadText by remember { mutableStateOf("0.2") }
+    var minDownloadText by remember { mutableStateOf("3.0") }
+    var testSizeKbText by remember { mutableStateOf("1024") }
+    var portText by remember { mutableStateOf("443") }
+    var concurrency by remember { mutableStateOf(24f) }
+    var ipInclude by remember { mutableStateOf("") }
+    var ipExclude by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    var showCfDialog by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusMessage) {
+        if (statusMessage != null) {
+            snackbarHostState.showSnackbar(statusMessage)
+            onDismissStatus()
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(title = { Text("Cloudflare Clean IP Scanner") })
+            TopAppBar(
+                title = { Text("CFClean IP Scanner") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            )
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Configuration parameters
-            Text("Scan Features Selection", style = MaterialTheme.typography.titleMedium)
-            
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = enablePing, onCheckedChange = { enablePing = it })
-                    Text("Ping")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = enableLatency, onCheckedChange = { enableLatency = it })
-                    Text("Latency/Jitter")
-                }
-            }
-            
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = enableUpload, onCheckedChange = { enableUpload = it })
-                    Text("Upload Test")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = enableDownload, onCheckedChange = { enableDownload = it })
-                    Text("Download Test")
-                }
-            }
-            
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = scanIPv6, onCheckedChange = { scanIPv6 = it })
-                Text("Scan IPv6 (instead of IPv4)")
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("Scanner (${liveResults.size})") }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("Saved IPs (${savedResults.size})") }
+                )
             }
 
-            Divider()
-            
-            Text(progressText, style = MaterialTheme.typography.bodyMedium)
-            
-            Button(
-                onClick = {
-                    val config = ScanConfig(
-                        maxPing = maxPing.toLongOrNull() ?: 500L,
-                        maxJitter = maxJitter.toLongOrNull() ?: 100L,
-                        minDownloadSpeed = minDownload.toDoubleOrNull() ?: 3.0,
-                        minUploadSpeed = minUpload.toDoubleOrNull() ?: 0.2,
-                        enablePing = enablePing,
-                        enableLatency = enableLatency,
-                        enableUpload = enableUpload,
-                        enableDownload = enableDownload
-                    )
-                    onStartScan(config, scanIPv6)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !isScanning
-            ) {
-                Text(if (isScanning) "Scanning..." else "Start Scan")
+            if (selectedTab == 0) {
+                ScannerTab(
+                    isScanning = isScanning,
+                    progress = progress,
+                    liveResults = liveResults,
+                    ipMode = ipMode,
+                    onIpModeChange = { ipMode = it },
+                    enablePing = enablePing,
+                    onEnablePingChange = { enablePing = it },
+                    enableJitter = enableJitter,
+                    onEnableJitterChange = { enableJitter = it },
+                    enableUpload = enableUpload,
+                    onEnableUploadChange = { enableUpload = it },
+                    enableDownload = enableDownload,
+                    onEnableDownloadChange = { enableDownload = it },
+                    maxIpText = maxIpText,
+                    onMaxIpChange = { maxIpText = it },
+                    maxPingText = maxPingText,
+                    onMaxPingChange = { maxPingText = it },
+                    maxJitterText = maxJitterText,
+                    onMaxJitterChange = { maxJitterText = it },
+                    maxLatencyText = maxLatencyText,
+                    onMaxLatencyChange = { maxLatencyText = it },
+                    minUploadText = minUploadText,
+                    onMinUploadChange = { minUploadText = it },
+                    minDownloadText = minDownloadText,
+                    onMinDownloadChange = { minDownloadText = it },
+                    testSizeKbText = testSizeKbText,
+                    onTestSizeKbChange = { testSizeKbText = it },
+                    portText = portText,
+                    onPortChange = { portText = it },
+                    concurrency = concurrency,
+                    onConcurrencyChange = { concurrency = it },
+                    ipInclude = ipInclude,
+                    onIpIncludeChange = { ipInclude = it },
+                    ipExclude = ipExclude,
+                    onIpExcludeChange = { ipExclude = it },
+                    showAdvanced = showAdvanced,
+                    onToggleAdvanced = { showAdvanced = !showAdvanced },
+                    onStartScan = {
+                        val config = ScanConfig(
+                            maxIp = (maxIpText.toIntOrNull() ?: 20).coerceIn(1, 500),
+                            concurrency = concurrency.roundToInt().coerceIn(1, 128),
+                            port = (portText.toIntOrNull() ?: 443).coerceIn(1, 65535),
+                            maxPing = (maxPingText.toLongOrNull() ?: 500L).coerceAtLeast(50L),
+                            maxJitter = (maxJitterText.toLongOrNull() ?: 100L).coerceAtLeast(10L),
+                            maxLatency = (maxLatencyText.toLongOrNull() ?: 1000L).coerceAtLeast(100L),
+                            minUploadSpeed = (minUploadText.toDoubleOrNull() ?: 0.2).coerceAtLeast(0.0),
+                            minDownloadSpeed = (minDownloadText.toDoubleOrNull() ?: 3.0).coerceAtLeast(0.0),
+                            testSizeKb = (testSizeKbText.toIntOrNull() ?: 1024).coerceIn(64, 20480),
+                            enablePing = enablePing,
+                            enableJitter = enableJitter,
+                            enableUpload = enableUpload,
+                            enableDownload = enableDownload,
+                            ipMode = ipMode,
+                            ipInclude = ipInclude,
+                            ipExclude = ipExclude
+                        )
+                        onStartScan(config)
+                    },
+                    onStopScan = onStopScan,
+                    onCopyIp = onCopyIp
+                )
+            } else {
+                SavedIpsTab(
+                    savedResults = savedResults,
+                    onCopyIp = onCopyIp,
+                    onCopyAll = onCopyAllSaved,
+                    onExportTxt = onExportTxt,
+                    onExportCsv = onExportCsv,
+                    onShare = onShareSaved,
+                    onOpenCfDialog = { showCfDialog = true },
+                    onClear = onClearSaved
+                )
             }
-            
-            Spacer(modifier = Modifier.height(8.dp))
-            Text("Valid IPs Found (${results.size}):", style = MaterialTheme.typography.titleMedium)
-            
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(results) { res ->
-                    Card(
+        }
+    }
+
+    if (showCfDialog) {
+        CloudflareUploadDialog(
+            ipCount = savedResults.size,
+            onDismiss = { showCfDialog = false },
+            onConfirm = { email, apiKey, zoneId, subdomain, deleteExisting ->
+                showCfDialog = false
+                onUploadCloudflare(email, apiKey, zoneId, subdomain, deleteExisting)
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScannerTab(
+    isScanning: Boolean,
+    progress: ScanProgress,
+    liveResults: List<IPResult>,
+    ipMode: IpScanMode,
+    onIpModeChange: (IpScanMode) -> Unit,
+    enablePing: Boolean,
+    onEnablePingChange: (Boolean) -> Unit,
+    enableJitter: Boolean,
+    onEnableJitterChange: (Boolean) -> Unit,
+    enableUpload: Boolean,
+    onEnableUploadChange: (Boolean) -> Unit,
+    enableDownload: Boolean,
+    onEnableDownloadChange: (Boolean) -> Unit,
+    maxIpText: String,
+    onMaxIpChange: (String) -> Unit,
+    maxPingText: String,
+    onMaxPingChange: (String) -> Unit,
+    maxJitterText: String,
+    onMaxJitterChange: (String) -> Unit,
+    maxLatencyText: String,
+    onMaxLatencyChange: (String) -> Unit,
+    minUploadText: String,
+    onMinUploadChange: (String) -> Unit,
+    minDownloadText: String,
+    onMinDownloadChange: (String) -> Unit,
+    testSizeKbText: String,
+    onTestSizeKbChange: (String) -> Unit,
+    portText: String,
+    onPortChange: (String) -> Unit,
+    concurrency: Float,
+    onConcurrencyChange: (Float) -> Unit,
+    ipInclude: String,
+    onIpIncludeChange: (String) -> Unit,
+    ipExclude: String,
+    onIpExcludeChange: (String) -> Unit,
+    showAdvanced: Boolean,
+    onToggleAdvanced: () -> Unit,
+    onStartScan: () -> Unit,
+    onStopScan: () -> Unit,
+    onCopyIp: (String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("IP Version", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        elevation = CardDefaults.cardElevation(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("IP: ${res.ip}", style = MaterialTheme.typography.bodyLarge)
-                            Text("Ping: ${res.ping}ms | Jitter: ${res.jitter}ms | Latency: ${res.latency}ms")
-                            Text("Upload: ${res.uploadSpeed} Mbps | Download: ${res.downloadSpeed} Mbps")
+                        IpScanMode.values().forEach { mode ->
+                            FilterChip(
+                                selected = ipMode == mode,
+                                onClick = { if (!isScanning) onIpModeChange(mode) },
+                                label = { Text(mode.label) },
+                                enabled = !isScanning
+                            )
+                        }
+                    }
+
+                    Divider()
+
+                    Text(
+                        "Scan Pipeline Steps (Choose Features)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    FeatureToggleRow(
+                        title = "1. Ping (Concurrent)",
+                        subtitle = "TCP handshake RTT on port ${portText.ifBlank { "443" }}",
+                        checked = enablePing,
+                        enabled = !isScanning,
+                        onCheckedChange = onEnablePingChange
+                    )
+                    FeatureToggleRow(
+                        title = "2. Jitter & Latency (Concurrent)",
+                        subtitle = "4x HTTPS probes to speed.cloudflare.com",
+                        checked = enableJitter,
+                        enabled = !isScanning,
+                        onCheckedChange = onEnableJitterChange
+                    )
+                    FeatureToggleRow(
+                        title = "3. Upload Speed (Sequential)",
+                        subtitle = "Single-connection upload test (no concurrency)",
+                        checked = enableUpload,
+                        enabled = !isScanning,
+                        onCheckedChange = onEnableUploadChange
+                    )
+                    FeatureToggleRow(
+                        title = "4. Download Speed (Sequential)",
+                        subtitle = "Single-connection download test (no concurrency)",
+                        checked = enableDownload,
+                        enabled = !isScanning,
+                        onCheckedChange = onEnableDownloadChange
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = maxIpText,
+                            onValueChange = onMaxIpChange,
+                            label = { Text("Valid IPs Target") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            enabled = !isScanning
+                        )
+                        OutlinedTextField(
+                            value = maxPingText,
+                            onValueChange = onMaxPingChange,
+                            label = { Text("Max Ping (ms)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            enabled = !isScanning && enablePing
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onToggleAdvanced,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (showAdvanced) "Hide Thresholds & Advanced" else "Thresholds & Advanced")
+                    }
+
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Ping/Jitter Concurrency: ${concurrency.roundToInt()} workers",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Slider(
+                                value = concurrency,
+                                onValueChange = onConcurrencyChange,
+                                valueRange = 4f..64f,
+                                steps = 14,
+                                enabled = !isScanning
+                            )
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = maxJitterText,
+                                    onValueChange = onMaxJitterChange,
+                                    label = { Text("Max Jitter (ms)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning && enableJitter
+                                )
+                                OutlinedTextField(
+                                    value = maxLatencyText,
+                                    onValueChange = onMaxLatencyChange,
+                                    label = { Text("Max Latency (ms)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning && enableJitter
+                                )
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = minUploadText,
+                                    onValueChange = onMinUploadChange,
+                                    label = { Text("Min Upload (Mbps)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning && enableUpload
+                                )
+                                OutlinedTextField(
+                                    value = minDownloadText,
+                                    onValueChange = onMinDownloadChange,
+                                    label = { Text("Min Download (Mbps)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning && enableDownload
+                                )
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = testSizeKbText,
+                                    onValueChange = onTestSizeKbChange,
+                                    label = { Text("Test Size (KB)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning
+                                )
+                                OutlinedTextField(
+                                    value = portText,
+                                    onValueChange = onPortChange,
+                                    label = { Text("Port") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = !isScanning
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = ipInclude,
+                                onValueChange = onIpIncludeChange,
+                                label = { Text("Include Prefixes (e.g. 104.16, 172.67)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                enabled = !isScanning
+                            )
+                            OutlinedTextField(
+                                value = ipExclude,
+                                onValueChange = onIpExcludeChange,
+                                label = { Text("Exclude Prefixes (e.g. 198.41)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                enabled = !isScanning
+                            )
                         }
                     }
                 }
             }
         }
+
+        item {
+            val anyEnabled = enablePing || enableJitter || enableUpload || enableDownload
+            Button(
+                onClick = { if (isScanning) onStopScan() else onStartScan() },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = isScanning || anyEnabled,
+                colors = if (isScanning) {
+                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.buttonColors()
+                }
+            ) {
+                Icon(
+                    imageVector = if (isScanning) Icons.Default.Delete else Icons.Default.PlayArrow,
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (isScanning) "Stop Scan" else "Start Scan")
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = when (progress.phase) {
+                                ScanPhase.IDLE -> "Idle"
+                                ScanPhase.PING_AND_JITTER -> "Phase: Ping & Jitter (Concurrent)"
+                                ScanPhase.UPLOAD_SPEED -> "Phase: Upload Speed (Sequential)"
+                                ScanPhase.DOWNLOAD_SPEED -> "Phase: Download Speed (Sequential)"
+                                ScanPhase.DONE -> "Completed"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Valid: ${progress.validCount}/${progress.targetValidCount}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    if (isScanning) {
+                        val fraction = if (progress.targetValidCount > 0) {
+                            (progress.validCount.toFloat() / progress.targetValidCount.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        if (fraction > 0f) {
+                            LinearProgressIndicator(progress = fraction, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    Text(
+                        text = "${progress.statusText} (Tested ${progress.testedCount}/${progress.totalCandidates})",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        items(liveResults, key = { it.ip }) { res ->
+            IpResultCard(res = res, onCopy = { onCopyIp(res.ip) })
+        }
     }
+}
+
+@Composable
+private fun FeatureToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+    }
+}
+
+@Composable
+private fun SavedIpsTab(
+    savedResults: List<IPResult>,
+    onCopyIp: (String) -> Unit,
+    onCopyAll: () -> Unit,
+    onExportTxt: () -> Unit,
+    onExportCsv: () -> Unit,
+    onShare: () -> Unit,
+    onOpenCfDialog: () -> Unit,
+    onClear: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onCopyAll,
+                enabled = savedResults.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copy All")
+            }
+            OutlinedButton(
+                onClick = onShare,
+                enabled = savedResults.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Share")
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onExportTxt,
+                enabled = savedResults.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Save TXT")
+            }
+            OutlinedButton(
+                onClick = onExportCsv,
+                enabled = savedResults.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Save CSV")
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = onOpenCfDialog,
+                enabled = savedResults.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Upload to Cloudflare DNS")
+            }
+            TextButton(
+                onClick = onClear,
+                enabled = savedResults.isNotEmpty()
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Clear")
+            }
+        }
+
+        if (savedResults.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "No valid IPs saved yet. Run a scan to automatically save clean Cloudflare IPs.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(savedResults, key = { it.ip }) { res ->
+                    IpResultCard(res = res, onCopy = { onCopyIp(res.ip) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IpResultCard(res: IPResult, onCopy: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(res.ip, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Ping: ${if (res.ping >= 0) "${res.ping}ms" else "-"} | " +
+                        "Jitter: ${if (res.jitter >= 0) "${res.jitter}ms" else "-"} | " +
+                        "Lat: ${if (res.latency >= 0) "${res.latency}ms" else "-"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Upload: ${res.uploadSpeed} Mbps | Download: ${res.downloadSpeed} Mbps",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            TextButton(onClick = onCopy) {
+                Text("Copy")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudflareUploadDialog(
+    ipCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (email: String, apiKey: String, zoneId: String, subdomain: String, deleteExisting: Boolean) -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
+    var zoneId by remember { mutableStateOf("") }
+    var subdomain by remember { mutableStateOf("") }
+    var deleteExisting by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Upload $ipCount Clean IP(s) to Cloudflare") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Cloudflare Email") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("Global API Key") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = zoneId,
+                    onValueChange = { zoneId = it },
+                    label = { Text("Zone ID") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = subdomain,
+                    onValueChange = { subdomain = it },
+                    label = { Text("Subdomain (e.g. cf.example.com)") },
+                    singleLine = true
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = deleteExisting, onCheckedChange = { deleteExisting = it })
+                    Text("Delete existing A/AAAA records first", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(email, apiKey, zoneId, subdomain, deleteExisting) },
+                enabled = email.isNotBlank() && apiKey.isNotBlank() && zoneId.isNotBlank() && subdomain.isNotBlank()
+            ) {
+                Text("Upload")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
