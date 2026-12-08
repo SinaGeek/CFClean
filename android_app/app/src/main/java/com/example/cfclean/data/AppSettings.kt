@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 /**
  * Small app-wide settings store backed by SharedPreferences.
  * Theme mode is exposed as Compose state so the UI recomposes on change.
+ *
+ * To add a setting: add a state property, load it in [load], and persist it in its setter.
  */
 object AppSettings {
     const val THEME_SYSTEM = "system"
