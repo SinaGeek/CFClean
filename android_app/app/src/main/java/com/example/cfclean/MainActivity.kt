@@ -15,17 +15,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    
-    private var isScanning by mutableStateOf(false)
-    private var progressText by mutableStateOf("Ready to scan")
-    private var results = mutableStateListOf<IPResult>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            var isScanning by remember { mutableStateOf(false) }
+            var progressText by remember { mutableStateOf("Ready to scan") }
+            var results by remember { mutableStateOf<List<IPResult>>(emptyList()) }
+            
             MainScreen(
                 onStartScan = { config, scanIPv6 ->
-                    startScanning(config, scanIPv6)
+                    startScanning(
+                        config = config,
+                        scanIPv6 = scanIPv6,
+                        onStatusChange = { scanning, progress, resultList ->
+                            isScanning = scanning
+                            progressText = progress
+                            results = resultList
+                        }
+                    )
                 },
                 isScanning = isScanning,
                 progressText = progressText,
@@ -34,12 +42,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startScanning(config: ScanConfig, scanIPv6: Boolean) {
-        if (isScanning) return
-        isScanning = true
-        results.clear()
-        
+    private fun startScanning(
+        config: ScanConfig,
+        scanIPv6: Boolean,
+        onStatusChange: (Boolean, String, List<IPResult>) -> Unit
+    ) {
         lifecycleScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                onStatusChange(true, "Loading IP ranges...", emptyList())
+            }
+            
             val rawList = if (scanIPv6) {
                 IPRepository.loadIPv6(applicationContext)
             } else {
@@ -49,21 +61,19 @@ class MainActivity : ComponentActivity() {
             val expandedIPs = IPRepository.expandCIDRList(rawList, maxExpand = 200)
             
             withContext(Dispatchers.Main) {
-                progressText = "Expanded ${expandedIPs.size} IPs. Starting tests..."
+                onStatusChange(true, "Expanded ${expandedIPs.size} IPs. Starting tests...", emptyList())
             }
             
             val scanner = IPScanner(config) { status, current, total ->
                 lifecycleScope.launch(Dispatchers.Main) {
-                    progressText = "[$current/$total] $status"
+                    onStatusChange(true, "[$current/$total] $status", emptyList())
                 }
             }
             
             val validIPs = scanner.scanIPs(expandedIPs)
             
             withContext(Dispatchers.Main) {
-                results.addAll(validIPs)
-                isScanning = false
-                progressText = "Scan completed! Found ${validIPs.size} valid IPs."
+                onStatusChange(false, "Scan completed! Found ${validIPs.size} valid IPs.", validIPs)
             }
         }
     }
