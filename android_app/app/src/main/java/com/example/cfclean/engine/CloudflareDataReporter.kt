@@ -138,6 +138,29 @@ object CloudflareDataReporter {
         }
     }
 
+    enum class StatPeriod(val apiValue: String, val label: String) {
+        DAILY("daily", "Daily"),
+        WEEKLY("weekly", "Weekly"),
+        MONTHLY("monthly", "Monthly"),
+        TOTAL("total", "Total")
+    }
+
+    data class CategoryStat(
+        val key: String,
+        val recordCount: Int = 0,
+        val ping: Long = 0L,
+        val jitter: Long = 0L,
+        val latency: Long = 0L,
+        val uploadSpeed: Double = 0.0,
+        val downloadSpeed: Double = 0.0
+    )
+
+    data class ServerIpEntry(
+        val result: IPResult,
+        val cityStats: CategoryStat? = null,
+        val orgStats: CategoryStat? = null
+    )
+
     data class ServerAverages(
         val avgPing: Long = 0L,
         val avgJitter: Long = 0L,
@@ -148,21 +171,40 @@ object CloudflareDataReporter {
 
     data class ServerResultsResponse(
         val results: List<IPResult> = emptyList(),
+        val entries: List<ServerIpEntry> = emptyList(),
         val averages: ServerAverages? = null,
+        val period: StatPeriod = StatPeriod.TOTAL,
         val error: String? = null
     )
 
+    private fun parseCategoryStat(obj: JSONObject?): CategoryStat? {
+        if (obj == null) return null
+        val key = obj.optString("key", "").trim()
+        if (key.isEmpty()) return null
+        return CategoryStat(
+            key = key,
+            recordCount = obj.optInt("record_count", 0),
+            ping = obj.optLong("ping", 0L),
+            jitter = obj.optLong("jitter", 0L),
+            latency = obj.optLong("latency", 0L),
+            uploadSpeed = obj.optDouble("upload_speed", 0.0),
+            downloadSpeed = obj.optDouble("download_speed", 0.0)
+        )
+    }
+
     /**
-     * Fetches community-reported IP results and their averages from the Worker.
-     * Always queries the server directly.
+     * Fetches pre-aggregated rolling averages from the Fetch DB via the Worker.
+     * Supports timeframe (daily/weekly/monthly/total) and dual city + organization views.
      */
     suspend fun fetchServerResults(
         city: String = "",
         isp: String = "",
+        period: StatPeriod = StatPeriod.TOTAL,
         limit: Int = 100
     ): ServerResultsResponse = withContext(Dispatchers.IO) {
         try {
             val queryBuilder = StringBuilder("/results?limit=${limit.coerceIn(1, 200)}")
+            queryBuilder.append("&period=").append(period.apiValue)
             if (city.isNotBlank()) {
                 queryBuilder.append("&city=").append(java.net.URLEncoder.encode(city, "UTF-8"))
             }
@@ -176,29 +218,37 @@ object CloudflareDataReporter {
                     .url("$base$pathAndQuery")
                     .get()
                     .build()
-            } ?: return@withContext ServerResultsResponse(error = "Worker unreachable")
+            } ?: return@withContext ServerResultsResponse(period = period, error = "Worker unreachable")
 
             response.use { resp ->
                 if (!resp.isSuccessful) {
-                    return@withContext ServerResultsResponse(error = "Server returned HTTP ${resp.code}")
+                    return@withContext ServerResultsResponse(
+                        period = period,
+                        error = "Server returned HTTP ${resp.code}"
+                    )
                 }
                 val body = JSONObject(resp.body?.string() ?: "{}")
                 val arr = body.optJSONArray("results") ?: org.json.JSONArray()
-                val list = buildList {
+                val entries = buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val ip = obj.optString("ip", "").trim()
                         if (ip.isEmpty()) continue
+                        val ipResult = IPResult(
+                            ip = ip,
+                            city = obj.optString("city", "Unknown"),
+                            isp = obj.optString("isp", "Unknown"),
+                            ping = obj.optLong("ping", 0L),
+                            jitter = obj.optLong("jitter", 0L),
+                            latency = obj.optLong("latency", 0L),
+                            uploadSpeed = obj.optDouble("upload_speed", 0.0),
+                            downloadSpeed = obj.optDouble("download_speed", 0.0)
+                        )
                         add(
-                            IPResult(
-                                ip = ip,
-                                city = obj.optString("city", "Unknown"),
-                                isp = obj.optString("isp", "Unknown"),
-                                ping = obj.optLong("ping", 0L),
-                                jitter = obj.optLong("jitter", 0L),
-                                latency = obj.optLong("latency", 0L),
-                                uploadSpeed = obj.optDouble("upload_speed", 0.0),
-                                downloadSpeed = obj.optDouble("download_speed", 0.0)
+                            ServerIpEntry(
+                                result = ipResult,
+                                cityStats = parseCategoryStat(obj.optJSONObject("city_stats")),
+                                orgStats = parseCategoryStat(obj.optJSONObject("org_stats"))
                             )
                         )
                     }
@@ -214,10 +264,15 @@ object CloudflareDataReporter {
                     )
                 } else null
 
-                ServerResultsResponse(results = list, averages = averages)
+                ServerResultsResponse(
+                    results = entries.map { it.result },
+                    entries = entries,
+                    averages = averages,
+                    period = period
+                )
             }
         } catch (e: Exception) {
-            ServerResultsResponse(error = e.message ?: "Failed to load server results")
+            ServerResultsResponse(period = period, error = e.message ?: "Failed to load server results")
         }
     }
 

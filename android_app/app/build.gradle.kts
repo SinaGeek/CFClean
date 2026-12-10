@@ -12,8 +12,8 @@ android {
         // Android 10 (API 29) covers devices released in/after 2020
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.3.1"
+        versionCode = 6
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

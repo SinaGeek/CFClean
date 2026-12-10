@@ -16,6 +16,7 @@ android_app/build.log
 wrangler.toml
 worker.js
 schema.sql
+schema_fetch.sql
 
 # Local-only notes and templates
 answers.md

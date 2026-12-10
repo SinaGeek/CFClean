@@ -73,23 +73,38 @@ object GeoIpService {
     suspend fun getOwnInfo(): Pair<String, String> = withContext(Dispatchers.IO) {
         cachedOwnInfo?.let { return@withContext it }
 
-        try {
-            val request = Request.Builder()
-                .url("https://api.ip.sb/geoip")
-                .build()
+        val urls = listOf(
+            "https://api.ip.sb/geoip",
+            "http://ip-api.com/json?fields=status,city,regionName,country,isp,org",
+            "https://ipinfo.io/json"
+        )
+        for (url in urls) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "CFClean/1.4")
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext Pair("", "")
-
-                val json = JSONObject(response.body?.string() ?: "{}")
-                val city = json.optString("city", "").trim()
-                val isp = json.optString("isp", "").trim()
-                val info = Pair(city, isp)
-                cachedOwnInfo = info
-                info
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val json = JSONObject(response.body?.string() ?: "{}")
+                    if (url.contains("ip-api.com") && json.optString("status") != "success") return@use
+                    val city = sequenceOf("city", "regionName", "region", "country")
+                        .map { json.optString(it, "").trim() }
+                        .firstOrNull { it.isNotEmpty() } ?: ""
+                    val isp = sequenceOf("isp", "organization", "org", "asn_organization")
+                        .map { json.optString(it, "").trim() }
+                        .firstOrNull { it.isNotEmpty() } ?: ""
+                    if (city.isNotEmpty() || isp.isNotEmpty()) {
+                        val info = Pair(city, isp)
+                        cachedOwnInfo = info
+                        return@withContext info
+                    }
+                }
+            } catch (_: Exception) {
+                // Try the next GeoIP provider.
             }
-        } catch (e: Exception) {
-            Pair("", "")
         }
+        Pair("", "")
     }
 }

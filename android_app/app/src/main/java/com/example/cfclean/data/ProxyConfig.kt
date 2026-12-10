@@ -366,6 +366,91 @@ object ProxySubscriptionManager {
         )
     }
 
+    /** Fetches the proxy egress location by making the request through this proxy config. */
+    suspend fun fetchExitCityViaProxy(node: ProxyNode, timeoutMs: Int = 10000): String = withContext(Dispatchers.IO) {
+        if (node.protocol == ProxyProtocol.HTTP || node.protocol == ProxyProtocol.SOCKS) {
+            return@withContext fetchExitCityWithOkHttp(node)
+        }
+        val conn = try {
+            com.example.cfclean.vpn.client.ProxyConnections.create(node)
+        } catch (_: Exception) {
+            return@withContext "Unknown"
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val response = java.io.ByteArrayOutputStream()
+        var result = "Unknown"
+        conn.start("ip-api.com", 80, object : com.example.cfclean.vpn.client.ProxyConnection.Listener {
+            override fun onOpen() {
+                conn.write(
+                    ("GET /json?fields=status,city,regionName,country HTTP/1.1\r\n" +
+                        "Host: ip-api.com\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.ISO_8859_1)
+                )
+            }
+
+            override fun onData(data: ByteArray) {
+                response.write(data)
+                val raw = response.toString(Charsets.ISO_8859_1.name())
+                val split = raw.indexOf("\r\n\r\n")
+                if (split >= 0) {
+                    val json = raw.substring(split + 4)
+                    runCatching {
+                        val obj = org.json.JSONObject(json.trim())
+                        if (obj.optString("status") == "success") {
+                            val city = obj.optString("city", "").trim()
+                            val region = obj.optString("regionName", "").trim()
+                            val country = obj.optString("country", "").trim()
+                            result = listOf(city, region, country).filter { it.isNotBlank() }.distinct().joinToString(", ")
+                                .ifBlank { "Unknown" }
+                            latch.countDown()
+                        }
+                    }
+                }
+            }
+
+            override fun onClosed(error: Throwable?) { latch.countDown() }
+        })
+        try {
+            latch.await(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            conn.close()
+        }
+        result
+    }
+
+    private fun fetchExitCityWithOkHttp(node: ProxyNode): String {
+        return try {
+            val type = if (node.protocol == ProxyProtocol.HTTP) java.net.Proxy.Type.HTTP else java.net.Proxy.Type.SOCKS
+            val builder = OkHttpClient.Builder()
+                .proxy(java.net.Proxy(type, InetSocketAddress(node.server, node.port)))
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(6, TimeUnit.SECONDS)
+            if (node.protocol == ProxyProtocol.HTTP && node.uuidOrPassword.contains(":")) {
+                val user = node.uuidOrPassword.substringBefore(":")
+                val pass = node.uuidOrPassword.substringAfter(":", "")
+                builder.proxyAuthenticator { _, response ->
+                    response.request.newBuilder().header("Proxy-Authorization", Credentials.basic(user, pass)).build()
+                }
+            }
+            val request = Request.Builder().url("http://ip-api.com/json?fields=status,city,regionName,country").build()
+            builder.build().newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return "Unknown"
+                val obj = org.json.JSONObject(response.body?.string() ?: "{}")
+                if (obj.optString("status") != "success") return "Unknown"
+                listOf("city", "regionName", "country")
+                    .map { obj.optString(it, "").trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { "Unknown" }
+            }
+        } catch (_: Exception) {
+            "Unknown"
+        }
+    }
+
     /**
      * Speed test: downloads a test payload through the proxy node itself and reports Mbps.
      * Returns -1.0 on failure.

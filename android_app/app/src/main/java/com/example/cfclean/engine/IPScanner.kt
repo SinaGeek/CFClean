@@ -161,11 +161,10 @@ class IPScanner(
                 currentCoroutineContext().ensureActive()
                 if (validResults.size >= targetMax) break
 
-                // GeoIP Enrichment after ping/jitter pass
-                val (city, isp) = GeoIpService.getIpInfo(candidate.ip)
-                val enrichedCandidate = candidate.copy(city = city, isp = isp)
-                
-                var updated = enrichedCandidate
+                // City and organization describe the tester's location/network,
+                // not the Cloudflare Anycast IP's GeoIP Point of Presence. They are
+                // attached by MainActivity immediately before signing/reporting.
+                var updated = candidate
 
                 if (config.enableUpload) {
                     onProgress(

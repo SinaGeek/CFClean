@@ -23,14 +23,13 @@ HTTP(S) or SOCKS5 using a lightweight native `VpnService`.
 - Configurable thresholds (max ping/jitter/latency, minimum upload/download).
 - Optional inclusion/exclusion ranges.
 
-### GeoIP enrichment
-- Runs through `api.ip.sb/geoip` **only after an IP passes all enabled tests**.
-- Region and organization filters with top-5 suggestions pulled from the Worker,
-  prefilled with your own city/ISP.
-- "GeoIP Best Results" view is backed by **server data** and refreshes every time the
-  tab opens.
-- Performance filters default to: ping ≤ 200, jitter ≤ 100, latency ≤ 500,
-  upload ≥ 0.2, download ≥ 2.
+### GeoIP enrichment & community averages
+- Scan cards show IP performance without labeling the Cloudflare Anycast PoP as the tester's city.
+- Each report is categorized by the tester's detected city and ISP/organization.
+- Raw collection records and replay protection are stored in a Collection D1 database; pre-aggregated IP-by-city and IP-by-organization averages are stored in a separate Fetch D1 database.
+- Daily, weekly, monthly, and all-time views use incremental per-metric averages for fast reads.
+- GeoIP lets you filter by city and organization together and compare both category averages.
+- Performance filters default to: ping ≤ 200, jitter ≤ 100, latency ≤ 500, upload ≥ 0.2, download ≥ 2.
 
 ### Saved IPs
 - Persists results across scans and updates each IP **in place** with its latest result.
@@ -41,6 +40,7 @@ HTTP(S) or SOCKS5 using a lightweight native `VpnService`.
 
 ### Proxy / VPN
 - NekoBox/v2rayNG-style **Proxy** tab.
+- Tap the connected bottom bar to refresh proxy ping, URL check, and egress city; tap it again to refresh speed.
 - Fetch configs from a subscription URL (Base64 or plain-text lists).
 - Supported protocols: **VLESS** (WebSocket/TLS), **Shadowsocks**, **HTTP(S)**, **SOCKS5**.
 - Add configs from **clipboard**, paste a single **URI**, or import from a subscription.

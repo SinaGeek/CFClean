@@ -58,6 +58,7 @@ fun MainScreen(
     defaultOrganization: String,
     serverResults: List<IPResult>,
     serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    latestServerEntries: List<com.example.cfclean.engine.CloudflareDataReporter.ServerIpEntry>,
     serverResultsError: String?,
     isLoadingServerResults: Boolean,
     searchMaxPing: String,
@@ -68,7 +69,7 @@ fun MainScreen(
     searchDefaultsVersion: Int,
     onUpdateSearchDefaults: (String, String, String, String, String, String) -> Unit,
     onRefreshSuggestions: () -> Unit,
-    onRefreshServerResults: () -> Unit,
+    onRefreshServerResults: (String, String, com.example.cfclean.engine.CloudflareDataReporter.StatPeriod) -> Unit,
     isFastTesting: Boolean,
     onStartScan: (ScanConfig) -> Unit,
     onStopScan: () -> Unit,
@@ -88,12 +89,9 @@ fun MainScreen(
     val pagerScope = rememberCoroutineScope()
     val selectedTab = pagerState.currentPage
 
-    // Refresh server data and suggestions whenever the GeoIP tab becomes active.
+    // Refresh category suggestions whenever the GeoIP tab becomes active.
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 3) {
-            onRefreshSuggestions()
-            onRefreshServerResults()
-        }
+        if (selectedTab == 3) onRefreshSuggestions()
     }
 
     var showProxyDialog by remember { mutableStateOf(false) }
@@ -319,8 +317,10 @@ fun MainScreen(
                         onClear = onClearSaved
                     )
                     else -> GeoIPDetectionTab(
+                        isActive = selectedTab == 3,
                         serverResults = serverResults,
                         serverAverages = serverAverages,
+                        latestServerEntries = latestServerEntries,
                         serverResultsError = serverResultsError,
                         isLoadingServerResults = isLoadingServerResults,
                         suggestedCities = suggestedCities,
@@ -952,11 +952,14 @@ private fun SavedIpsTab(
     }
 }
 
-// NEW: Fourth Tab - GeoIP Best Results Analysis
+// Fourth Tab - pre-aggregated GeoIP Best Results
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GeoIPDetectionTab(
+    isActive: Boolean,
     serverResults: List<IPResult>,
     serverAverages: com.example.cfclean.engine.CloudflareDataReporter.ServerAverages?,
+    latestServerEntries: List<com.example.cfclean.engine.CloudflareDataReporter.ServerIpEntry>,
     serverResultsError: String?,
     isLoadingServerResults: Boolean,
     suggestedCities: List<String>,
@@ -968,22 +971,29 @@ private fun GeoIPDetectionTab(
     searchMaxLatency: String,
     searchMinUpload: String,
     searchMinDownload: String,
-    onRefreshServerResults: () -> Unit,
+    onRefreshServerResults: (String, String, com.example.cfclean.engine.CloudflareDataReporter.StatPeriod) -> Unit,
     onApplyServerAverages: (String, String, String, String, String) -> Unit,
     onCopyIp: (String) -> Unit,
     onOpenProxyDialog: () -> Unit
 ) {
-    // Region / Organization default to "" ("Any") because Cloudflare IPs carry
-    // Cloudflare's PoP city & ISP rather than the user's home ISP; both remain
-    // available in the dropdown suggestions.
-    var selectedRegion by remember { mutableStateOf("") }
-    var selectedOrganization by remember { mutableStateOf("") }
+    var selectedRegion by remember { mutableStateOf(defaultCity) }
+    var selectedOrganization by remember { mutableStateOf(defaultOrganization) }
+    var selectedPeriod by remember { mutableStateOf(com.example.cfclean.engine.CloudflareDataReporter.StatPeriod.TOTAL) }
+    var periodMenuExpanded by remember { mutableStateOf(false) }
     var maxPingFilterText by remember(searchMaxPing) { mutableStateOf(searchMaxPing) }
     var maxJitterFilterText by remember(searchMaxJitter) { mutableStateOf(searchMaxJitter) }
     var maxLatencyFilterText by remember(searchMaxLatency) { mutableStateOf(searchMaxLatency) }
     var minUploadFilterText by remember(searchMinUpload) { mutableStateOf(searchMinUpload) }
     var minDownloadFilterText by remember(searchMinDownload) { mutableStateOf(searchMinDownload) }
     var sortByPing by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isActive, defaultCity, defaultOrganization) {
+        if (isActive) {
+            selectedRegion = defaultCity
+            selectedOrganization = defaultOrganization
+            onRefreshServerResults(defaultCity, defaultOrganization, selectedPeriod)
+        }
+    }
 
     // Suggestions from the Worker (top 5 by usage, then alphabetic) plus any
     // values present in the server results so the list is never empty.
@@ -1005,22 +1015,21 @@ private fun GeoIPDetectionTab(
         .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
         .distinct()
 
-    // Filter results based on criteria:
-    // ping/jitter/latency are upper bounds, upload/download are lower bounds.
+    val entriesByIp = latestServerEntries.associateBy { it.result.ip }
+    // The Worker already filters and ranks the chosen period/city/org in Fetch DB.
+    // UI thresholds remain a final view filter on those pre-aggregated values.
     val pingLimit = maxPingFilterText.toLongOrNull()
     val jitterLimit = maxJitterFilterText.toLongOrNull()
     val latencyLimit = maxLatencyFilterText.toLongOrNull()
     val uploadLimit = minUploadFilterText.toDoubleOrNull()
     val downloadLimit = minDownloadFilterText.toDoubleOrNull()
     val filteredResults = serverResults.filter { ip ->
-        val regionMatch = selectedRegion.isEmpty() || ip.city.equals(selectedRegion, ignoreCase = true)
-        val orgMatch = selectedOrganization.isEmpty() || ip.isp.equals(selectedOrganization, ignoreCase = true)
         val pingMatch = pingLimit == null || ip.ping <= 0 || ip.ping <= pingLimit
         val jitterMatch = jitterLimit == null || ip.jitter <= 0 || ip.jitter <= jitterLimit
         val latencyMatch = latencyLimit == null || ip.latency <= 0 || ip.latency <= latencyLimit
         val uploadMatch = uploadLimit == null || ip.uploadSpeed <= 0 || ip.uploadSpeed >= uploadLimit
         val downloadMatch = downloadLimit == null || ip.downloadSpeed <= 0 || ip.downloadSpeed >= downloadLimit
-        regionMatch && orgMatch && pingMatch && jitterMatch && latencyMatch && uploadMatch && downloadMatch
+        pingMatch && jitterMatch && latencyMatch && uploadMatch && downloadMatch
     }.sortedBy {
         if (sortByPing) it.ping.toDouble() else -it.downloadSpeed
     }
@@ -1047,6 +1056,35 @@ private fun GeoIPDetectionTab(
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExposedDropdownMenuBox(
+                        expanded = periodMenuExpanded,
+                        onExpandedChange = { periodMenuExpanded = !periodMenuExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedPeriod.label,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Averages period") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = periodMenuExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = periodMenuExpanded,
+                            onDismissRequest = { periodMenuExpanded = false }
+                        ) {
+                            com.example.cfclean.engine.CloudflareDataReporter.StatPeriod.values().forEach { period ->
+                                DropdownMenuItem(
+                                    text = { Text(period.label) },
+                                    onClick = {
+                                        selectedPeriod = period
+                                        periodMenuExpanded = false
+                                        onRefreshServerResults(selectedRegion, selectedOrganization, period)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1056,14 +1094,20 @@ private fun GeoIPDetectionTab(
                             value = selectedRegion.ifBlank { "Any" },
                             options = regionOptions,
                             modifier = Modifier.weight(1f),
-                            onValueChange = { selectedRegion = it }
+                            onValueChange = {
+                                selectedRegion = it
+                                onRefreshServerResults(it, selectedOrganization, selectedPeriod)
+                            }
                         )
                         SuggestionDropdown(
                             label = "Organization / ISP",
                             value = selectedOrganization.ifBlank { "Any" },
                             options = organizationOptions,
                             modifier = Modifier.weight(1f),
-                            onValueChange = { selectedOrganization = it }
+                            onValueChange = {
+                                selectedOrganization = it
+                                onRefreshServerResults(selectedRegion, it, selectedPeriod)
+                            }
                         )
                     }
 
@@ -1164,7 +1208,7 @@ private fun GeoIPDetectionTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(
-                            onClick = onRefreshServerResults,
+                            onClick = { onRefreshServerResults(selectedRegion, selectedOrganization, selectedPeriod) },
                             enabled = !isLoadingServerResults
                         ) {
                             Text(if (isLoadingServerResults) "Fetching..." else "Refresh Server")
@@ -1185,13 +1229,14 @@ private fun GeoIPDetectionTab(
                             }
                         }
                         TextButton(onClick = {
-                            selectedRegion = ""
-                            selectedOrganization = ""
+                            selectedRegion = defaultCity
+                            selectedOrganization = defaultOrganization
                             maxPingFilterText = searchMaxPing
                             maxJitterFilterText = searchMaxJitter
                             maxLatencyFilterText = searchMaxLatency
                             minUploadFilterText = searchMinUpload
                             minDownloadFilterText = searchMinDownload
+                            onRefreshServerResults(defaultCity, defaultOrganization, selectedPeriod)
                         }) {
                             Text("Reset Filters")
                         }
@@ -1250,7 +1295,13 @@ private fun GeoIPDetectionTab(
         } else {
             items(filteredResults.size) { idx ->
                 val res = filteredResults[idx]
-                GeoIPResultCard(res = res, onCopy = { onCopyIp(res.ip) })
+                val entryByIp = entriesByIp[res.ip]
+                GeoIPResultCard(
+                    res = res,
+                    cityStats = entryByIp?.cityStats,
+                    orgStats = entryByIp?.orgStats,
+                    onCopy = { onCopyIp(res.ip) }
+                )
             }
         }
     }
@@ -1321,7 +1372,12 @@ private fun SuggestionDropdown(
 }
 
 @Composable
-private fun GeoIPResultCard(res: IPResult, onCopy: () -> Unit) {
+private fun GeoIPResultCard(
+    res: IPResult,
+    cityStats: com.example.cfclean.engine.CloudflareDataReporter.CategoryStat?,
+    orgStats: com.example.cfclean.engine.CloudflareDataReporter.CategoryStat?,
+    onCopy: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(2.dp)
@@ -1333,24 +1389,25 @@ private fun GeoIPResultCard(res: IPResult, onCopy: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(res.ip, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "City: ${res.city} | ISP: ${res.isp}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "Ping: ${if (res.ping >= 0) "${res.ping}ms" else "-"} | " +
-                        "Jitter: ${if (res.jitter >= 0) "${res.jitter}ms" else "-"} | " +
-                        "Lat: ${if (res.latency >= 0) "${res.latency}ms" else "-"}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    "Upload: ${res.uploadSpeed} Mbps | Download: ${res.downloadSpeed} Mbps",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                cityStats?.let { stat ->
+                    Text("By City • ${stat.key} (n=${stat.recordCount})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "Ping ${stat.ping}ms • Jitter ${stat.jitter}ms • Lat ${stat.latency}ms • Up ${stat.uploadSpeed} • Down ${stat.downloadSpeed} Mbps",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                orgStats?.let { stat ->
+                    Text("By Organization • ${stat.key} (n=${stat.recordCount})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "Ping ${stat.ping}ms • Jitter ${stat.jitter}ms • Lat ${stat.latency}ms • Up ${stat.uploadSpeed} • Down ${stat.downloadSpeed} Mbps",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (cityStats == null && orgStats == null) {
+                    Text("No category-specific averages for the selected filters.", style = MaterialTheme.typography.bodySmall)
+                }
             }
             TextButton(onClick = onCopy) {
                 Text("Copy")
@@ -1374,11 +1431,6 @@ private fun IpResultCard(res: IPResult, onCopy: () -> Unit) {
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(res.ip, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "City: ${res.city} | ISP: ${res.isp}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Text(
                     "Ping: ${if (res.ping >= 0) "${res.ping}ms" else "-"} | " +
                         "Jitter: ${if (res.jitter >= 0) "${res.jitter}ms" else "-"} | " +

@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
             var myCity by remember { mutableStateOf("") }
             var myOrganization by remember { mutableStateOf("") }
             var serverResults by remember { mutableStateOf<List<IPResult>>(emptyList()) }
+            var latestServerEntries by remember { mutableStateOf<List<CloudflareDataReporter.ServerIpEntry>>(emptyList()) }
             var serverAverages by remember { mutableStateOf<CloudflareDataReporter.ServerAverages?>(null) }
             var serverResultsError by remember { mutableStateOf<String?>(null) }
             var isLoadingServerResults by remember { mutableStateOf(false) }
@@ -78,11 +79,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun refreshServerResults() {
+            fun refreshServerResults(
+                city: String = myCity,
+                isp: String = myOrganization,
+                period: CloudflareDataReporter.StatPeriod = CloudflareDataReporter.StatPeriod.TOTAL
+            ) {
                 lifecycleScope.launch {
                     isLoadingServerResults = true
-                    val response = CloudflareDataReporter.fetchServerResults(limit = 100)
+                    val response = CloudflareDataReporter.fetchServerResults(
+                        city = city,
+                        isp = isp,
+                        period = period,
+                        limit = 100
+                    )
                     serverResults = response.results
+                    latestServerEntries = response.entries
                     serverAverages = response.averages
                     serverResultsError = response.error
                     isLoadingServerResults = false
@@ -157,6 +168,7 @@ class MainActivity : ComponentActivity() {
                     defaultOrganization = myOrganization,
                     serverResults = serverResults,
                     serverAverages = serverAverages,
+                    latestServerEntries = latestServerEntries,
                     serverResultsError = serverResultsError,
                     isLoadingServerResults = isLoadingServerResults,
                     searchMaxPing = searchMaxPing,
@@ -179,7 +191,7 @@ class MainActivity : ComponentActivity() {
                         ).show()
                     },
                     onRefreshSuggestions = { refreshSuggestions() },
-                    onRefreshServerResults = { refreshServerResults() },
+                    onRefreshServerResults = { city, isp, period -> refreshServerResults(city, isp, period) },
                     isFastTesting = isFastTesting,
                     onStartScan = { config ->
                         if (!isScanning) {
@@ -217,7 +229,9 @@ class MainActivity : ComponentActivity() {
 
                                     // Report results to Cloudflare D1 via Worker whenever valid IPs were found
                                     if (liveResults.isNotEmpty()) {
-                                        val resultsToReport = liveResults
+                                        val resultsToReport = liveResults.map {
+                                            it.copy(city = myCity.ifBlank { "Unknown" }, isp = myOrganization.ifBlank { "Unknown" })
+                                        }
                                         val statsToReport = scanStats!!
                                         lifecycleScope.launch(Dispatchers.IO) {
                                             val reportResult = CloudflareDataReporter.reportResults(
@@ -326,7 +340,9 @@ class MainActivity : ComponentActivity() {
                                 val ordered = IpRanking.orderForDisplay(refreshed, topN = 20)
                                 SavedIpsStorage.saveAll(applicationContext, ordered)
 
-                                val top = ordered.take(20)
+                                val top = ordered.take(20).map {
+                                    it.copy(city = myCity.ifBlank { "Unknown" }, isp = myOrganization.ifBlank { "Unknown" })
+                                }
                                 val reportMessage = if (top.isNotEmpty()) {
                                     CloudflareDataReporter.reportResults(top, calculateStats(top))
                                 } else {

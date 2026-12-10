@@ -59,6 +59,13 @@ fun ProxyListTab() {
     var vpnStatus by remember { mutableStateOf("disconnected") }
     var vpnMessage by remember { mutableStateOf("Not connected") }
     var vpnPing by remember { mutableStateOf(-1L) }
+    var exitCity by remember { mutableStateOf("") }
+    var connectionBarStep by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(ProxyState.selectedNodeId) {
+        connectionBarStep = 0
+        exitCity = ""
+    }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -369,7 +376,34 @@ fun ProxyListTab() {
 
         val selectedNode = ProxyState.nodes.firstOrNull { it.id == ProxyState.selectedNodeId }
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = selectedNode != null && vpnStatus == "connected") {
+                    val node = selectedNode ?: return@clickable
+                    if (connectionBarStep == 0) {
+                        connectionBarStep = 1
+                        scope.launch {
+                            val pingDeferred = async { ProxySubscriptionManager.pingNode(node) }
+                            val urlDeferred = async { ProxySubscriptionManager.urlTestNode(node) }
+                            val cityDeferred = async { ProxySubscriptionManager.fetchExitCityViaProxy(node) }
+                            val ping = pingDeferred.await()
+                            val url = urlDeferred.await()
+                            exitCity = cityDeferred.await()
+                            ProxyState.updateNode(context, node.copy(pingMs = ping, urlMs = url))
+                            vpnPing = ping
+                            vpnMessage = "${node.name} • ${exitCity.ifBlank { "Unknown location" }} • URL ${if (url < 0) "fail" else "${url}ms"}"
+                            Toast.makeText(context, "Connection ping/URL and proxy location updated", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        connectionBarStep = 0
+                        scope.launch {
+                            val speed = ProxySubscriptionManager.speedTestNode(node)
+                            ProxyState.updateNode(context, node.copy(speedMbps = speed))
+                            vpnMessage = "${node.name} • ${exitCity.ifBlank { "Unknown location" }} • Speed ${if (speed < 0) "fail" else String.format("%.2f Mbps", speed)}"
+                            Toast.makeText(context, "Proxy speed updated", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
             colors = CardDefaults.cardColors(
                 containerColor = when (vpnStatus) {
                     "connected" -> MaterialTheme.colorScheme.primaryContainer
@@ -393,10 +427,11 @@ fun ProxyListTab() {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val statusLine = if (vpnStatus == "connected" && vpnPing > 0) {
-                        "$vpnMessage • Ping: $vpnPing ms"
-                    } else {
-                        vpnMessage
+                    val statusLine = when {
+                        vpnStatus != "connected" -> vpnMessage
+                        exitCity.isNotBlank() -> "$vpnMessage • Exit: $exitCity"
+                        vpnPing > 0 -> "$vpnMessage • Ping: $vpnPing ms • Tap for Ping/URL/Location"
+                        else -> "$vpnMessage • Tap for Ping/URL/Location"
                     }
                     Text(
                         text = statusLine,
@@ -405,10 +440,16 @@ fun ProxyListTab() {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (vpnStatus == "connected") {
+                        Text(
+                            if (connectionBarStep == 0) "Tap bar: refresh ping, URL & exit city" else "Tap bar: refresh proxy speed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(8.dp))
-
                 val isConnectedOrConnecting = vpnStatus == "connected" || vpnStatus == "connecting"
                 Button(
                     onClick = {
