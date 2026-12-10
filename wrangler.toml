@@ -1,0 +1,16 @@
+name = "fetchcfclean"
+main = "worker.js"
+compatibility_date = "2026-12-08"
+
+[[d1_databases]]
+binding = "DB_COLLECT"
+database_name = "fetchcfclean_db"
+database_id = "8b729741-59bb-45df-9698-b3da8a31bf5a"
+
+[[d1_databases]]
+binding = "DB_FETCH"
+database_name = "cfclean_fetch_db"
+database_id = "7c29ca23-d130-42a8-90b7-4c2eb1e9c3d3"
+
+[vars]
+ENVIRONMENT = "production"
