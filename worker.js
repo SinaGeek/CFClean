@@ -1,4 +1,4 @@
-// Cloudflare Worker for CFClean
+﻿// Cloudflare Worker for CFClean
 // Two-database architecture:
 //   - DB_COLLECT: raw scan sessions, raw ip_results, replay-protection signatures
 //   - DB_FETCH:   pre-aggregated rolling averages per (ip, city, period) and
@@ -278,8 +278,8 @@ export default {
       return new Response(null, { headers: CORS_HEADERS });
     }
 
-    const dbCollect = env.DB_COLLECT || env.DB;
-    const dbFetch = env.DB_FETCH || env.DB_COLLECT || env.DB;
+    const dbCollect = env.DB_COLLECT;
+    const dbFetch = env.DB_FETCH || env.DB_COLLECT;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
@@ -557,3 +557,4 @@ export default {
     }
   },
 };
+

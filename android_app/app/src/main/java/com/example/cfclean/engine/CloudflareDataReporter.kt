@@ -1,5 +1,6 @@
 package com.example.cfclean.engine
 
+import com.example.cfclean.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,8 +26,7 @@ object CloudflareDataReporter {
      * workers.dev route in case one hostname is blocked on the local network.
      */
     private val WORKER_BASES = listOf(
-        "https://clean.hima-safety.ir",
-        "https://fetchcfclean.hima-safety.workers.dev"
+        BuildConfig.CLOUDFLARE_WORKER_BASE.ifBlank { "https://fetchcfclean.siesmaieli.workers.dev" }
     )
 
     private fun executeWithFallback(buildRequest: (String) -> Request): okhttp3.Response? {

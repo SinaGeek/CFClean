@@ -27,6 +27,7 @@ jobs:
     - name: Build with Gradle
       env:
         APP_SIGNING_SECRET: ${{ secrets.APP_SIGNING_SECRET }}
+        CLOUDFLARE_WORKER_BASE: https://fetchcfclean.siesmaieli.workers.dev
       run: |
         cd android_app
         ./gradlew testReleaseUnitTest :app:assembleRelease --stacktrace
@@ -46,7 +47,7 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v1.4.${{ github.run_number }}
-        name: CFClean v1.4.0 (build ${{ github.run_number }})
+        name: CFClean v1.4.1 (build ${{ github.run_number }})
         draft: false
         prerelease: false
         make_latest: true

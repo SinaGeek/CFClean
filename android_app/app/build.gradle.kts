@@ -12,8 +12,8 @@ android {
         // Android 10 (API 29) covers devices released in/after 2020
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 7
+        versionName = "1.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -30,6 +30,13 @@ android {
             ?: "CHANGE_ME_APP_SIGNING_SECRET"
         val escapedSecret = appSigningSecret.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "APP_SIGNING_SECRET", "\"$escapedSecret\"")
+
+        // Base URL of the active Cloudflare Worker; injected during local/CI builds.
+        val workerBase = System.getenv("CLOUDFLARE_WORKER_BASE")
+            ?.takeIf { it.isNotBlank() }
+            ?: "https://fetchcfclean.siesmaieli.workers.dev"
+        val escapedWorkerBase = workerBase.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "CLOUDFLARE_WORKER_BASE", "\"$escapedWorkerBase\"")
     }
 
     buildTypes {
