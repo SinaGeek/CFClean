@@ -23,6 +23,9 @@ answers.md
 NATIVE_VPN_PLAN.md
 bpb_worker_template.js
 connections.env
+encyclopedia.json
+worker.obf.js
+worker.original.js
 
 # Wrangler local account/cache data
 .wrangler/

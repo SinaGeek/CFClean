@@ -34,7 +34,7 @@ android {
         // Base URL of the active Cloudflare Worker; injected during local/CI builds.
         val workerBase = System.getenv("CLOUDFLARE_WORKER_BASE")
             ?.takeIf { it.isNotBlank() }
-            ?: "https://fetchcfclean.turksafar.workers.dev"
+            ?: "https://cfclean-edge.turksafar.workers.dev"
         val escapedWorkerBase = workerBase.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "CLOUDFLARE_WORKER_BASE", "\"$escapedWorkerBase\"")
     }

@@ -27,7 +27,7 @@ jobs:
     - name: Build with Gradle
       env:
         APP_SIGNING_SECRET: ${{ secrets.APP_SIGNING_SECRET }}
-        CLOUDFLARE_WORKER_BASE: https://fetchcfclean.turksafar.workers.dev
+        CLOUDFLARE_WORKER_BASE: https://cfclean-edge.turksafar.workers.dev
       run: |
         cd android_app
         ./gradlew testReleaseUnitTest :app:assembleRelease --stacktrace

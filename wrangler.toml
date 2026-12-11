@@ -1,6 +1,12 @@
-name = "fetchcfclean"
+name = "cfclean-edge"
 main = "worker.js"
 compatibility_date = "2026-12-10"
+
+workers_dev = true
+
+[[routes]]
+pattern = "pluribus.turksafar.ir/*"
+zone_name = "turksafar.ir"
 
 [[d1_databases]]
 binding = "DB_COLLECT"
