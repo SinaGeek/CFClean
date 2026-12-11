@@ -26,7 +26,7 @@ object CloudflareDataReporter {
      * workers.dev route in case one hostname is blocked on the local network.
      */
     private val WORKER_BASES = listOf(
-        BuildConfig.CLOUDFLARE_WORKER_BASE.ifBlank { "https://fetchcfclean.siesmaieli.workers.dev" }
+        BuildConfig.CLOUDFLARE_WORKER_BASE.ifBlank { "https://fetchcfclean.turksafar.workers.dev" }
     )
 
     private fun executeWithFallback(buildRequest: (String) -> Request): okhttp3.Response? {

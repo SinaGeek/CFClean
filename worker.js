@@ -704,6 +704,28 @@ async function readBoundedText(response, maxBytes) {
   return new TextDecoder().decode(joined);
 }
 
+async function connectWithFallback(host, port, env) {
+  try {
+    const s = connect({ hostname: host, port }, { secureTransport: "off", allowHalfOpen: false });
+    await Promise.race([
+      s.opened,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("connect timeout")), 8000)),
+    ]);
+    return s;
+  } catch (err) {
+    const fallback = (env.PROXY_IP || "").trim();
+    if (!fallback) throw err;
+    const [fbHost, fbPortRaw] = fallback.split(":");
+    const fbPort = Number(fbPortRaw) || port;
+    const s2 = connect({ hostname: fbHost, port: fbPort }, { secureTransport: "off", allowHalfOpen: false });
+    await Promise.race([
+      s2.opened,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("fallback connect timeout")), 8000)),
+    ]);
+    return s2;
+  }
+}
+
 async function handleVlessWebSocket(request, env) {
   const expectedUuid = uuidToHex(env.VLESS_UUID);
   if (!expectedUuid) return new Response("VLESS_UUID is not configured", { status: 503 });
@@ -760,13 +782,11 @@ async function handleVlessWebSocket(request, env) {
       if (!initialized) {
         const target = decodeVlessRequest(data, env.VLESS_UUID);
         if (!allowedPorts.has(target.port)) throw new Error("destination port is not allowed");
-        socket = connect({ hostname: target.host, port: target.port }, { secureTransport: "off", allowHalfOpen: false });
+        socket = await connectWithFallback(target.host, target.port, env);
         socketWriter = socket.writable.getWriter();
-        await Promise.race([
-          socket.opened,
-          new Promise((_, reject) => setTimeout(() => reject(new Error("destination connect timeout")), 10000)),
-        ]);
-        await socketWriter.write(target.payload);
+        if (target.payload.byteLength > 0) {
+          await socketWriter.write(target.payload);
+        }
         initialized = true;
         server.send(new Uint8Array([0, 0]));
         pumpSocketToWebSocket();
@@ -797,7 +817,9 @@ async function handleVlessWebSocket(request, env) {
     }
   }
 
-  return new Response(null, { status: 101, webSocket: client });
+  const wsProto = request.headers.get("Sec-WebSocket-Protocol");
+  const respHeaders = wsProto ? { "Sec-WebSocket-Protocol": wsProto } : {};
+  return new Response(null, { status: 101, webSocket: client, headers: respHeaders });
 }
 
 export default {
