@@ -100,6 +100,273 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+async function getKvSetting(db, key, fallback = null) {
+  if (!db) return fallback;
+  try {
+    await db.prepare("CREATE TABLE IF NOT EXISTS panel_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)").run();
+    const row = await db.prepare("SELECT value FROM panel_settings WHERE key = ? LIMIT 1").bind(key).first();
+    return row ? JSON.parse(row.value) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+async function setKvSetting(db, key, value) {
+  if (!db) return;
+  try {
+    await db.prepare("CREATE TABLE IF NOT EXISTS panel_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)").run();
+    await db.prepare(
+      `INSERT INTO panel_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).bind(key, JSON.stringify(value), Date.now()).run();
+  } catch (e) {
+    console.error("setKvSetting failed:", e);
+  }
+}
+
+async function panelSessionToken(env) {
+  const secret = env.PANEL_PASSWORD || "";
+  if (!secret) return "";
+  return hmacHex(secret, "cfclean-panel-session-v1");
+}
+
+async function subToken(env) {
+  const secret = env.PANEL_PASSWORD || env.VLESS_UUID || "";
+  if (!secret) return "";
+  return (await hmacHex(secret, "cfclean-sub-v1")).slice(0, 32);
+}
+
+function getCookie(request, name) {
+  const raw = request.headers.get("Cookie") || "";
+  for (const part of raw.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return "";
+}
+
+function buildVlessUri(host, uuid, { addr = host, port = 443, tls = true, sni = host, path = "/vless", name = "CFClean-Edge" } = {}) {
+  const security = tls ? "tls" : "none";
+  const sniPart = tls ? `&sni=${encodeURIComponent(sni)}` : "";
+  return `vless://${uuid}@${addr}:${port}?encryption=none&security=${security}&type=ws&host=${encodeURIComponent(sni)}${sniPart}&path=${encodeURIComponent(path)}#${encodeURIComponent(name)}`;
+}
+
+function renderPanelHtml({ configured, authenticated, error, host, uuid, subTokenVal, ports }) {
+  const body = !configured
+    ? `<div class="card"><p class="err">PANEL_PASSWORD or VLESS_UUID secret is not configured. Set both with <code>npx wrangler secret put</code>.</p></div>`
+    : !authenticated
+      ? `<div class="card" style="max-width:420px;margin:40px auto">
+          <h2>Sign In</h2>
+          <form method="POST" action="/panel">
+            ${error ? `<p class="err">${error}</p>` : ""}
+            <label>Panel Password</label>
+            <input type="password" name="password" required autofocus placeholder="Enter PANEL_PASSWORD" />
+            <button type="submit" style="width:100%;margin-top:14px">Unlock Panel</button>
+          </form>
+        </div>`
+      : `<div class="tabs">
+          <button class="tab active" onclick="showTab('settings',this)">Core Settings</button>
+          <button class="tab" onclick="showTab('subs',this)">Subscriptions</button>
+          <button class="tab" onclick="showTab('configs',this)">Generated Configs</button>
+          <button class="tab" onclick="showTab('info',this)">Worker Info</button>
+        </div>
+
+        <div id="tab-settings" class="panel-sec">
+          <div class="card">
+            <h3>VLESS + WebSocket Settings</h3>
+            <div class="grid">
+              <div>
+                <label>Clean IPs / Domains (one per line or comma-separated)</label>
+                <textarea id="cleanIps" rows="4" placeholder="${host}">${host}</textarea>
+              </div>
+              <div>
+                <label>Ports (comma-separated)</label>
+                <input id="ports" type="text" value="443" placeholder="443,8443,2053" />
+                <label>SNI / Host Header</label>
+                <input id="sni" type="text" value="${host}" />
+                <label>WebSocket Path</label>
+                <input id="wsPath" type="text" value="/vless" readonly />
+              </div>
+            </div>
+            <div class="row" style="margin-top:12px">
+              <label class="chk"><input type="checkbox" id="tls" checked /> Enable TLS</label>
+              <button type="button" onclick="saveAndGenerate()">Save &amp; Apply</button>
+              <button type="button" class="sec" onclick="resetDefaults()">Reset Defaults</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-subs" class="panel-sec" style="display:none">
+          <div class="card">
+            <h3>Subscription Links</h3>
+            <label>v2rayNG / NekoBox / CFClean (Base64 Subscription)</label>
+            <div class="copy-row">
+              <input id="subUrl" type="text" readonly />
+              <button type="button" onclick="copyEl('subUrl')">Copy</button>
+            </div>
+            <label>Sing-box JSON Config</label>
+            <div class="copy-row">
+              <textarea id="singboxOut" rows="6" readonly></textarea>
+              <button type="button" onclick="copyEl('singboxOut')">Copy</button>
+            </div>
+            <label>Clash Meta / Mihomo YAML</label>
+            <div class="copy-row">
+              <textarea id="clashOut" rows="6" readonly></textarea>
+              <button type="button" onclick="copyEl('clashOut')">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-configs" class="panel-sec" style="display:none">
+          <div class="card">
+            <h3>Individual VLESS URIs</h3>
+            <div id="uriList"></div>
+          </div>
+        </div>
+
+        <div id="tab-info" class="panel-sec" style="display:none">
+          <div class="card">
+            <h3>Worker Capabilities &amp; Limits</h3>
+            <div class="meta">
+              <div><b>Protocol:</b> VLESS v0</div>
+              <div><b>Transport:</b> WebSocket</div>
+              <div><b>Network:</b> TCP only (UDP unsupported on Workers)</div>
+              <div><b>Allowed Destination Ports:</b> ${ports.join(", ")}</div>
+              <div><b>D1 Databases:</b> DB_COLLECT &amp; DB_FETCH</div>
+            </div>
+          </div>
+        </div>
+
+        <script>
+          const HOST = ${JSON.stringify(host)};
+          const UUID = ${JSON.stringify(uuid)};
+          const SUB_TOKEN = ${JSON.stringify(subTokenVal)};
+          function showTab(id, btn){
+            document.querySelectorAll('.panel-sec').forEach(e=>e.style.display='none');
+            document.querySelectorAll('.tab').forEach(e=>e.classList.remove('active'));
+            document.getElementById('tab-'+id).style.display='block';
+            btn.classList.add('active');
+          }
+          function copyEl(id){
+            const el=document.getElementById(id);
+            navigator.clipboard.writeText(el.value);
+          }
+          function loadSettings(){
+            const s=JSON.parse(localStorage.getItem('cfclean_panel_cfg')||'{}');
+            if(s.cleanIps) document.getElementById('cleanIps').value=s.cleanIps;
+            if(s.ports) document.getElementById('ports').value=s.ports;
+            if(s.sni) document.getElementById('sni').value=s.sni;
+            if(typeof s.tls==='boolean') document.getElementById('tls').checked=s.tls;
+          }
+          function resetDefaults(){
+            localStorage.removeItem('cfclean_panel_cfg');
+            document.getElementById('cleanIps').value=HOST;
+            document.getElementById('ports').value='443';
+            document.getElementById('sni').value=HOST;
+            document.getElementById('tls').checked=true;
+            generateAll();
+          }
+          function saveAndGenerate(){
+            localStorage.setItem('cfclean_panel_cfg', JSON.stringify({
+              cleanIps: document.getElementById('cleanIps').value,
+              ports: document.getElementById('ports').value,
+              sni: document.getElementById('sni').value,
+              tls: document.getElementById('tls').checked
+            }));
+            generateAll();
+          }
+          function generateAll(){
+            const ips = document.getElementById('cleanIps').value.split(/[\\n,]+/).map(x=>x.trim()).filter(Boolean);
+            const ports = document.getElementById('ports').value.split(',').map(x=>Number(x.trim())).filter(x=>x>0&&x<=65535);
+            const sni = document.getElementById('sni').value.trim() || HOST;
+            const tls = document.getElementById('tls').checked;
+            const useIps = ips.length ? ips : [HOST];
+            const usePorts = ports.length ? ports : [443];
+
+            const params = new URLSearchParams({
+              token: SUB_TOKEN,
+              ips: useIps.join(','),
+              ports: usePorts.join(','),
+              tls: tls ? '1' : '0',
+              sni
+            });
+            document.getElementById('subUrl').value = location.origin + '/sub?' + params.toString();
+
+            const uris = [];
+            const clashProxies = [];
+            const singOutbounds = [];
+            useIps.forEach((ip, idx)=>{
+              usePorts.forEach((port)=>{
+                const tag = 'CFClean-' + (idx+1) + '-' + port;
+                const sec = tls ? 'tls' : 'none';
+                const sniPart = tls ? '&sni=' + encodeURIComponent(sni) : '';
+                const uri = 'vless://' + UUID + '@' + ip + ':' + port + '?encryption=none&security=' + sec + '&type=ws&host=' + encodeURIComponent(sni) + sniPart + '&path=%2Fvless#' + encodeURIComponent(tag);
+                uris.push({tag, uri});
+                clashProxies.push('  - name: ' + tag + '\\n    type: vless\\n    server: ' + ip + '\\n    port: ' + port + '\\n    uuid: ' + UUID + '\\n    tls: ' + tls + '\\n    servername: ' + sni + '\\n    network: ws\\n    ws-opts:\\n      path: /vless\\n      headers:\\n        Host: ' + sni);
+                singOutbounds.push({
+                  type:'vless', tag, server:ip, server_port:port, uuid:UUID,
+                  tls: tls ? {enabled:true, server_name:sni} : {enabled:false},
+                  transport:{type:'ws', path:'/vless', headers:{Host:sni}}
+                });
+              });
+            });
+
+            document.getElementById('uriList').innerHTML = uris.map((u,i)=>
+              '<div style="margin-bottom:10px"><label>'+u.tag+'</label><div class="copy-row"><input id="u'+i+'" readonly value="'+u.uri+'" /><button type="button" onclick="copyEl(\\'u'+i+'\\')">Copy</button></div></div>'
+            ).join('');
+            document.getElementById('singboxOut').value = JSON.stringify({outbounds: singOutbounds}, null, 2);
+            document.getElementById('clashOut').value = 'proxies:\\n' + clashProxies.join('\\n');
+          }
+          loadSettings();
+          generateAll();
+        </script>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CFClean Edge Panel</title>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:20px}
+    .wrap{max-width:920px;margin:0 auto}
+    .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+    h1{margin:0;font-size:22px}
+    h2,h3{margin:0 0 12px;font-size:17px}
+    .sub{color:#94a3b8;font-size:13px}
+    .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+    .tab{background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:8px;padding:8px 14px;cursor:pointer;font-weight:600}
+    .tab.active{background:#2563eb;color:#fff;border-color:#2563eb}
+    .card{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:18px;margin-bottom:16px}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+    @media(max-width:700px){.grid{grid-template-columns:1fr}}
+    label{display:block;font-size:12px;color:#94a3b8;margin:10px 0 4px}
+    input[type=text],input[type=password],textarea{width:100%;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:9px;font-family:monospace;font-size:12px}
+    button{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 14px;cursor:pointer;font-weight:600}
+    button.sec{background:#334155}
+    .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .copy-row{display:flex;gap:8px;align-items:flex-start}
+    .chk{display:flex;align-items:center;gap:6px;margin:0;color:#e2e8f0;font-size:13px}
+    .err{color:#fca5a5;background:#450a0a;padding:10px;border-radius:8px;font-size:13px}
+    .meta{font-size:13px;line-height:1.7;color:#cbd5e1}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div>
+        <h1>CFClean Edge Panel</h1>
+        <div class="sub">Host: ${host}</div>
+      </div>
+      ${authenticated ? `<form method="POST" action="/panel?logout=1"><button type="submit" class="sec">Lock</button></form>` : ""}
+    </div>
+    ${body}
+  </div>
+</body>
+</html>`;
+}
+
 function corsHeadersFor(request) {
   const origin = request.headers.get("Origin");
   const allowed = new Set((request.headers.get("X-CFClean-Allowed-Origins") || "")
@@ -580,6 +847,74 @@ export default {
         if (path === "/vless") {
           return handleVlessWebSocket(request, env);
         }
+        if (path === "/dns-query") {
+          const upstream = url.searchParams.get("dns")
+            ? `https://cloudflare-dns.com/dns-query?dns=${encodeURIComponent(url.searchParams.get("dns"))}`
+            : "https://cloudflare-dns.com/dns-query";
+          const res = await fetch(upstream, {
+            method: "GET",
+            headers: { Accept: "application/dns-message" },
+          });
+          return new Response(res.body, {
+            status: res.status,
+            headers: { "Content-Type": "application/dns-message", "Cache-Control": "no-store" },
+          });
+        }
+        if (path === "/panel") {
+          const configured = Boolean(env.PANEL_PASSWORD && env.VLESS_UUID);
+          const expectedSession = await panelSessionToken(env);
+          const cookieToken = getCookie(request, "cfclean_panel");
+          const authenticated = Boolean(configured && expectedSession && timingSafeEqual(cookieToken, expectedSession));
+          const host = url.host;
+          const ports = [...parseAllowedPorts(env)].sort((a, b) => a - b);
+          const token = authenticated ? await subToken(env) : "";
+          return new Response(
+            renderPanelHtml({
+              configured,
+              authenticated,
+              error: "",
+              host,
+              uuid: authenticated ? env.VLESS_UUID : "",
+              subTokenVal: token,
+              ports,
+            }),
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "no-store",
+              },
+            }
+          );
+        }
+        if (path === "/sub") {
+          if (!env.PANEL_PASSWORD || !env.VLESS_UUID) {
+            return new Response("Subscription is not configured", { status: 503, headers: { "Cache-Control": "no-store" } });
+          }
+          const expected = await subToken(env);
+          const provided = url.searchParams.get("token") || "";
+          if (!timingSafeEqual(provided, expected)) {
+            return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
+          }
+          const ips = (url.searchParams.get("ips") || url.host).split(",").map((x) => x.trim()).filter(Boolean).slice(0, 50);
+          const ports = (url.searchParams.get("ports") || "443").split(",").map((x) => Number(x.trim())).filter((p) => p > 0 && p <= 65535).slice(0, 10);
+          const tls = url.searchParams.get("tls") !== "0";
+          const sni = (url.searchParams.get("sni") || url.host).trim();
+          const uris = [];
+          for (let i = 0; i < (ips.length ? ips : [url.host]).length; i++) {
+            const addr = (ips.length ? ips : [url.host])[i];
+            for (const port of (ports.length ? ports : [443])) {
+              uris.push(buildVlessUri(url.host, env.VLESS_UUID, { addr, port, tls, sni, name: `CFClean-${i + 1}-${port}` }));
+            }
+          }
+          return new Response(btoa(uris.join("\n")), {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
         if (path === "/results") {
           const rawPeriod = (url.searchParams.get("period") || "total").toLowerCase();
           const period = PERIODS.includes(rawPeriod) ? rawPeriod : "total";
@@ -713,6 +1048,68 @@ export default {
       } catch (error) {
         return json({ error: error.message }, 500);
       }
+    }
+
+    if (request.method === "POST" && path === "/panel/save") {
+      if (!env.PANEL_PASSWORD || !env.VLESS_UUID) {
+        return json({ error: "Panel not configured" }, 503);
+      }
+      const expectedSession = await panelSessionToken(env);
+      const cookieToken = getCookie(request, "cfclean_panel");
+      if (!expectedSession || !timingSafeEqual(cookieToken, expectedSession)) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+      const body = await readJsonLimited(request, 65536);
+      await setKvSetting(dbFetch, "bpb_cfg", body);
+      return json({ success: true });
+    }
+    if (request.method === "POST" && path === "/panel") {
+      const secureFlag = url.protocol === "https:" ? " Secure;" : "";
+      if (url.searchParams.get("logout") === "1") {
+        return new Response(null, {
+          status: 303,
+          headers: {
+            Location: "/panel",
+            "Set-Cookie": `cfclean_panel=; HttpOnly;${secureFlag} SameSite=Strict; Path=/panel; Max-Age=0`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      if (!env.PANEL_PASSWORD || !env.VLESS_UUID) {
+        return new Response("Panel is not configured", { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
+      const form = await request.formData();
+      const password = String(form.get("password") || "");
+      if (!timingSafeEqual(password, env.PANEL_PASSWORD)) {
+        const ports = [...parseAllowedPorts(env)].sort((a, b) => a - b);
+        return new Response(
+          renderPanelHtml({
+            configured: true,
+            authenticated: false,
+            error: "Invalid password",
+            host: url.host,
+            vlessUri: "",
+            subUrl: "",
+            ports,
+          }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+      const session = await panelSessionToken(env);
+      return new Response(null, {
+        status: 303,
+        headers: {
+          Location: "/panel",
+          "Set-Cookie": `cfclean_panel=${session}; HttpOnly;${secureFlag} SameSite=Strict; Path=/panel; Max-Age=86400`,
+          "Cache-Control": "no-store",
+        },
+      });
     }
 
     if (request.method !== "POST") {
