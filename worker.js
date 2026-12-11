@@ -1,4 +1,4 @@
-﻿// Cloudflare Worker for CFClean
+// Cloudflare Worker for CFClean
 // Two-database architecture:
 //   - DB_COLLECT: raw scan sessions, raw ip_results, replay-protection signatures
 //   - DB_FETCH:   pre-aggregated rolling averages per (ip, city, period) and
@@ -14,6 +14,15 @@
 //   GET  /cities?limit=5
 //   GET  /organizations?limit=5
 //   GET  /health
+//   WebSocket /vless: authenticated VLESS v0 over WebSocket -> outbound TCP only
+//
+// Proxy relay constraints:
+//   - Set VLESS_UUID as a Wrangler secret before using /vless.
+//   - TCP only; UDP command is rejected. Cloudflare Worker socket restrictions apply.
+//   - Destination ports are limited by VLESS_ALLOWED_PORTS (default 80,443).
+//   - This is an edge relay, not an unrestricted VPN/VPS. Do not use for prohibited traffic.
+
+import { connect } from "cloudflare:sockets";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -29,64 +38,147 @@ const JSON_HEADERS = {
 const SEP = "\u001F";
 const MAX_CLOCK_SKEW_MS = 15 * 60 * 1000;
 const PERIODS = ["daily", "weekly", "monthly", "total"];
+const MAX_REPORT_BYTES = 256 * 1024;
+const MAX_RESULTS_PER_REPORT = 100;
+const MAX_TEXT_FIELD = 128;
+const MAX_WS_MESSAGE = 64 * 1024;
+const MAX_ACTIVE_TUNNELS_PER_ISOLATE = 64;
+const DEFAULT_ALLOWED_PORTS = new Set([80, 443]);
+let activeTunnels = 0;
 
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
+function normalizeValue(v) {
+  if (typeof v !== "string") return "";
+  const trimmed = v.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") return "";
+  return trimmed.slice(0, MAX_TEXT_FIELD);
 }
 
-function normalizeValue(value) {
-  const text = typeof value === "string" ? value.trim() : "";
-  if (!text || text.toLowerCase() === "unknown") return null;
-  return text;
+function toHundredths(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
 }
 
-function toHundredths(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  return Math.round(n * 100);
-}
-
-function canonicalResult(result, timestamp) {
+function canonicalResult(r, ts) {
   return [
-    result.ip,
-    result.city,
-    result.isp,
-    result.ping,
-    result.jitter,
-    result.latency,
-    toHundredths(result.upload_speed),
-    toHundredths(result.download_speed),
-    timestamp,
+    String(r.ip || ""),
+    String(r.city || ""),
+    String(r.isp || ""),
+    String(r.ping ?? ""),
+    String(r.jitter ?? ""),
+    String(r.latency ?? ""),
+    String(toHundredths(r.upload_speed)),
+    String(toHundredths(r.download_speed)),
+    String(ts),
   ].join(SEP);
 }
 
-function canonicalBatch(agent, timestamp, nonce, resultSignatures) {
-  return [agent, timestamp, nonce, ...resultSignatures].join(SEP);
+function canonicalBatch(agent, ts, nonce, sigs) {
+  return [String(agent || ""), String(ts), String(nonce || ""), ...sigs].join(SEP);
 }
 
 async function hmacHex(secret, message) {
-  const encoder = new TextEncoder();
+  const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(secret),
+    enc.encode(String(secret)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
   );
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
-  return Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(String(message)));
+  return bytesToHex(new Uint8Array(sig));
 }
 
 function timingSafeEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  if (a.length !== b.length) return false;
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length !== sb.length || sa.length === 0) return false;
   let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
   }
   return diff === 0;
+}
+
+function corsHeadersFor(request) {
+  const origin = request.headers.get("Origin");
+  const allowed = new Set((request.headers.get("X-CFClean-Allowed-Origins") || "")
+    .split(",").map((x) => x.trim()).filter(Boolean));
+  return {
+    ...CORS_HEADERS,
+    "Access-Control-Allow-Origin": origin && allowed.has(origin) ? origin : "*",
+    "Vary": "Origin",
+  };
+}
+
+function parseAllowedPorts(env) {
+  const raw = env.VLESS_ALLOWED_PORTS || "80,443";
+  const ports = raw.split(",").map((x) => Number(x.trim()));
+  if (!ports.length || ports.some((p) => !Number.isInteger(p) || p < 1 || p > 65535)) {
+    return DEFAULT_ALLOWED_PORTS;
+  }
+  return new Set(ports);
+}
+
+function parseIpv4OrDomain(data, offset) {
+  const type = data[offset++];
+  if (type === 1) {
+    if (data.length < offset + 4) throw new Error("truncated IPv4 address");
+    const host = Array.from(data.subarray(offset, offset + 4)).join(".");
+    return { host, offset: offset + 4 };
+  }
+  if (type === 2) {
+    if (data.length < offset + 1) throw new Error("truncated domain length");
+    const len = data[offset++];
+    if (len < 1 || data.length < offset + len) throw new Error("truncated domain address");
+    const host = new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(offset, offset + len));
+    if (host.length > 253 || !/^[a-z0-9.-]+$/i.test(host) || host.startsWith(".") || host.endsWith(".")) {
+      throw new Error("invalid destination domain");
+    }
+    return { host, offset: offset + len };
+  }
+  if (type === 3) {
+    if (data.length < offset + 16) throw new Error("truncated IPv6 address");
+    const chunks = [];
+    for (let i = 0; i < 16; i += 2) {
+      chunks.push(((data[offset + i] << 8) | data[offset + i + 1]).toString(16));
+    }
+    return { host: chunks.join(":"), offset: offset + 16 };
+  }
+  throw new Error("unsupported destination address type");
+}
+
+function decodeVlessRequest(data, expectedUuid) {
+  if (data.length < 24) throw new Error("VLESS request header is incomplete");
+  if (data[0] !== 0) throw new Error("unsupported VLESS version");
+  if (!timingSafeEqual(bytesToHex(data.subarray(1, 17)), uuidToHex(expectedUuid))) {
+    throw new Error("invalid VLESS credential");
+  }
+  let offset = 17;
+  const addonsLength = data[offset++];
+  if (data.length < offset + addonsLength + 4) throw new Error("truncated VLESS addons or target");
+  offset += addonsLength;
+  const command = data[offset++];
+  if (command !== 1) throw new Error("only VLESS TCP command is supported");
+  const port = (data[offset++] << 8) | data[offset++];
+  const address = parseIpv4OrDomain(data, offset);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid destination port");
+  return { host: address.host, port, payload: data.subarray(address.offset) };
+}
+
+function uuidToHex(value) {
+  const compact = String(value || "").replace(/-/g, "").toLowerCase();
+  return /^[0-9a-f]{32}$/.test(compact) ? compact : "";
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return bytes;
 }
 
 function getBucketKey(period, timestampMs) {
@@ -97,7 +189,6 @@ function getBucketKey(period, timestampMs) {
   const day = String(d.getUTCDate()).padStart(2, "0");
   if (period === "daily") return `${y}-${m}-${day}`;
   if (period === "monthly") return `${y}-${m}`;
-  // ISO week key YYYY-Www
   const target = new Date(Date.UTC(y, d.getUTCMonth(), d.getUTCDate()));
   const dayNum = target.getUTCDay() || 7;
   target.setUTCDate(target.getUTCDate() + 4 - dayNum);
@@ -272,6 +363,176 @@ function combineRowStats(cRow, oRow) {
   };
 }
 
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...JSON_HEADERS, ...headers },
+  });
+}
+
+async function readJsonLimited(request, maxBytes) {
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (contentLength > maxBytes) throw Object.assign(new Error("Request body too large"), { status: 413 });
+  if (!request.body) throw Object.assign(new Error("Missing request body"), { status: 400 });
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw Object.assign(new Error("Request body too large"), { status: 413 });
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(joined));
+  } catch (_) {
+    throw Object.assign(new Error("Invalid JSON body"), { status: 400 });
+  }
+}
+
+function validReportResult(result) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return false;
+  if (typeof result.ip !== "string" || result.ip.length > 64) return false;
+  if (typeof result.city !== "string" || result.city.length > MAX_TEXT_FIELD) return false;
+  if (typeof result.isp !== "string" || result.isp.length > MAX_TEXT_FIELD) return false;
+  if (typeof result.signature !== "string" || !/^[a-f0-9]{64}$/i.test(result.signature)) return false;
+  for (const key of ["ping", "jitter", "latency", "upload_speed", "download_speed"]) {
+    const value = Number(result[key]);
+    if (!Number.isFinite(value) || value < -1 || value > 1_000_000) return false;
+  }
+  return true;
+}
+
+async function readBoundedText(response, maxBytes) {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new Error("Upstream response too large");
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined);
+}
+
+async function handleVlessWebSocket(request, env) {
+  const expectedUuid = uuidToHex(env.VLESS_UUID);
+  if (!expectedUuid) return new Response("VLESS_UUID is not configured", { status: 503 });
+  if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+    return new Response("WebSocket upgrade required", { status: 426, headers: { Upgrade: "websocket" } });
+  }
+  if (activeTunnels >= MAX_ACTIVE_TUNNELS_PER_ISOLATE) {
+    return new Response("Worker tunnel capacity reached", { status: 503, headers: { "Retry-After": "10" } });
+  }
+
+  const allowedPorts = parseAllowedPorts(env);
+  let pair;
+  try {
+    pair = new WebSocketPair();
+  } catch (_) {
+    return new Response("WebSocket is unavailable", { status: 503 });
+  }
+  const client = pair[0];
+  const server = pair[1];
+  server.accept();
+  activeTunnels++;
+
+  let socket = null;
+  let socketWriter = null;
+  let closed = false;
+  let initialized = false;
+  let messageChain = Promise.resolve();
+  const encoder = new TextEncoder();
+
+  const closeBoth = async (code = 1000, reason = "closed") => {
+    if (closed) return;
+    closed = true;
+    activeTunnels = Math.max(0, activeTunnels - 1);
+    try { await socketWriter?.close(); } catch (_) {}
+    try { socket?.close(); } catch (_) {}
+    try { server.close(code, reason.slice(0, 120)); } catch (_) {}
+  };
+
+  const fail = async (error) => {
+    console.warn("VLESS relay closed:", String(error?.message || error).slice(0, 200));
+    await closeBoth(1008, "proxy connection failed");
+  };
+
+  server.addEventListener("message", (event) => {
+    messageChain = messageChain.then(async () => {
+      if (closed) return;
+      let data;
+      if (event.data instanceof ArrayBuffer) data = new Uint8Array(event.data);
+      else if (ArrayBuffer.isView(event.data)) data = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+      else if (typeof event.data === "string") data = encoder.encode(event.data);
+      else throw new Error("unsupported WebSocket message type");
+
+      if (data.byteLength > MAX_WS_MESSAGE) throw new Error("WebSocket frame exceeds configured limit");
+      if (!initialized) {
+        const target = decodeVlessRequest(data, env.VLESS_UUID);
+        if (!allowedPorts.has(target.port)) throw new Error("destination port is not allowed");
+        socket = connect({ hostname: target.host, port: target.port }, { secureTransport: "off", allowHalfOpen: false });
+        socketWriter = socket.writable.getWriter();
+        await Promise.race([
+          socket.opened,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("destination connect timeout")), 10000)),
+        ]);
+        await socketWriter.write(target.payload);
+        initialized = true;
+        server.send(new Uint8Array([0, 0]));
+        pumpSocketToWebSocket();
+        return;
+      }
+      if (!socketWriter) throw new Error("destination stream is not ready");
+      await socketWriter.write(data);
+    }).catch(fail);
+  });
+
+  server.addEventListener("close", () => { closeBoth(1000, "client closed"); });
+  server.addEventListener("error", (event) => { fail(event.error || new Error("WebSocket error")); });
+
+  async function pumpSocketToWebSocket() {
+    try {
+      const reader = socket.readable.getReader();
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value?.byteLength) {
+          if (server.bufferedAmount > 1024 * 1024) throw new Error("client receive buffer limit reached");
+          server.send(value);
+        }
+      }
+      await closeBoth(1000, "destination closed");
+    } catch (error) {
+      await fail(error);
+    }
+  }
+
+  return new Response(null, { status: 101, webSocket: client });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
@@ -279,22 +540,45 @@ export default {
     }
 
     const dbCollect = env.DB_COLLECT;
-    const dbFetch = env.DB_FETCH || env.DB_COLLECT;
+    const dbFetch = env.DB_FETCH;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "GET") {
       try {
         if (path === "/health") {
-          return json({ success: true, status: "ok", dual_db: Boolean(env.DB_COLLECT && env.DB_FETCH) });
+          const ports = [...parseAllowedPorts(env)].sort((a, b) => a - b);
+          return json({
+            success: true,
+            status: "ok",
+            dual_db: Boolean(dbCollect && dbFetch),
+            semi_server: {
+              configured: Boolean(env.VLESS_UUID),
+              protocol: "VLESS v0",
+              transport: "WebSocket",
+              network: "TCP only",
+              udp: false,
+              allowed_ports: ports,
+              max_active_tunnels_per_isolate: MAX_ACTIVE_TUNNELS_PER_ISOLATE,
+            },
+          });
         }
-        if (path === "/cities") {
-          const rows = await topUnique(dbFetch, "unique_cities", url.searchParams.get("limit"));
-          return json({ success: true, data: rows.map((r) => r.value), rows });
+        if (path === "/capabilities") {
+          return json({
+            success: true,
+            relay: {
+              protocol: "VLESS v0",
+              transport: "WebSocket",
+              network: "TCP only",
+              udp: false,
+              allowed_ports: [...parseAllowedPorts(env)].sort((a, b) => a - b),
+              max_websocket_frame_bytes: MAX_WS_MESSAGE,
+              max_active_tunnels_per_isolate: MAX_ACTIVE_TUNNELS_PER_ISOLATE,
+            },
+          });
         }
-        if (path === "/organizations") {
-          const rows = await topUnique(dbFetch, "unique_organizations", url.searchParams.get("limit"));
-          return json({ success: true, data: rows.map((r) => r.value), rows });
+        if (path === "/vless") {
+          return handleVlessWebSocket(request, env);
         }
         if (path === "/results") {
           const rawPeriod = (url.searchParams.get("period") || "total").toLowerCase();
@@ -355,7 +639,6 @@ export default {
             if (results) orgRows.push(...results);
           }
 
-          // Index by IP, preferring best-ranked entry if multiple cities/orgs exist when unfiltered
           const cityByIp = new Map();
           for (const r of cityRows) {
             if (!cityByIp.has(r.ip)) cityByIp.set(r.ip, r);
@@ -365,9 +648,6 @@ export default {
             if (!orgByIp.has(r.ip)) orgByIp.set(r.ip, r);
           }
 
-          // Collect candidate IPs:
-          // - If both city & isp selected: include IPs present in either (so user sees city and/or org stats)
-          //   or sorted with dual-match first.
           const ipSet = new Set([...cityByIp.keys(), ...orgByIp.keys()]);
           const combined = [];
           for (const ip of ipSet) {
@@ -421,6 +701,14 @@ export default {
             },
           });
         }
+        if (path === "/cities") {
+          const rows = await topUnique(dbFetch, "unique_cities", url.searchParams.get("limit"));
+          return json({ success: true, data: rows.map((r) => r.value), rows });
+        }
+        if (path === "/organizations") {
+          const rows = await topUnique(dbFetch, "unique_organizations", url.searchParams.get("limit"));
+          return json({ success: true, data: rows.map((r) => r.value), rows });
+        }
         return json({ error: "Not found" }, 404);
       } catch (error) {
         return json({ error: error.message }, 500);
@@ -435,15 +723,13 @@ export default {
     }
 
     try {
-      const signingSecret = env.APP_SIGNING_SECRET;
-      if (!signingSecret) {
-        return json({ error: "Server signing secret is not configured" }, 500);
+      if (!dbCollect || !dbFetch) {
+        return json({ error: "Both DB_COLLECT and DB_FETCH bindings are required" }, 503);
       }
+      const body = await readJsonLimited(request, MAX_REPORT_BYTES);
+      const { agent, timestamp, nonce, signature, stats, results } = body || {};
 
-      const body = await request.json();
-      const { agent, timestamp, nonce, signature, stats, results } = body;
-
-      if (!results || !Array.isArray(results) || results.length === 0) {
+      if (!results || !Array.isArray(results) || results.length === 0 || results.length > MAX_RESULTS_PER_REPORT) {
         return json({ error: "Invalid results format" }, 400);
       }
       if (!signature || !nonce || !timestamp) {
@@ -458,6 +744,11 @@ export default {
       const skew = Math.abs(Date.now() - reportedAt);
       if (skew > MAX_CLOCK_SKEW_MS) {
         return json({ error: "Expired or invalid signature timestamp", skew_ms: skew }, 401);
+      }
+
+      const signingSecret = env.APP_SIGNING_SECRET;
+      if (!signingSecret) {
+        return json({ error: "Server signing secret is not configured" }, 503);
       }
 
       const resultSignatures = results.map((r) => String(r.signature || ""));
@@ -478,7 +769,6 @@ export default {
         }
       }
 
-      // Replay check on DB_COLLECT
       const nowMs = Date.now();
       const replay = await dbCollect
         .prepare(
@@ -491,7 +781,6 @@ export default {
         return json({ error: "Duplicate report" }, 409);
       }
 
-      // 1) Store full raw records in DB_COLLECT
       const sessionResult = await dbCollect
         .prepare(
           `INSERT INTO scan_sessions (agent, timestamp, total_ips, max_ping, min_ping, avg_ping, max_upload, min_upload, avg_upload, max_download, min_download, avg_download)
@@ -535,7 +824,6 @@ export default {
           )
           .run();
 
-        // 2) Update rolling averages in DB_FETCH across all 4 periods (daily, weekly, monthly, total)
         for (const period of PERIODS) {
           const bucketKey = getBucketKey(period, nowMs);
           await upsertFetchStat(dbFetch, "ip_city_stats", "city", result.city, result.ip, period, bucketKey, result, nowMs);
@@ -557,4 +845,3 @@ export default {
     }
   },
 };
-
